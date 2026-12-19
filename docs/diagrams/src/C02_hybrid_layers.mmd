@@ -1,0 +1,28 @@
+flowchart TB
+    subgraph L0["第 0 层：所有权分区（无同步）"]
+        direction LR
+        V1["描述符字段"]
+        V2["独占块 Payload"]
+        V3["共享块 Payload 只读"]
+    end
+    subgraph L1["第 1 层：微临界区（任意上下文，含 ISR）"]
+        direction LR
+        K1["描述符池 pop/push"]
+        K2["块池 pop/push"]
+        K3["ref++ / ref-- 并判零"]
+        K4["回收链 push"]
+    end
+    subgraph L2["第 2 层：服务上下文（可选，任务或主循环）"]
+        direction LR
+        G1["外部块延迟回调"]
+        G2["阻塞分配等待者唤醒"]
+        G3["低水位事件分发"]
+        G4["周期审计 / 统计"]
+    end
+    subgraph L3["第 3 层：严格 Owner 模式（可选编译模式）"]
+        direction LR
+        H1["请求队列 + Manager<br/>用于 AMP / 审计 / 事件循环系统"]
+    end
+    L0 -->|"需要资源时"| L1
+    L1 -->|"无法就地完成的工作<br/>侵入式链表 + 通知"| L2
+    L3 -.替代 L1 的入口.-> L1

@@ -1,0 +1,52 @@
+flowchart TB
+    subgraph APP["使用者：应用任务 / 协议栈 / 驱动 / ISR"]
+        U1["任务 A"]
+        U2["任务 B"]
+        U3["驱动 ISR"]
+    end
+
+    subgraph API["L4 公共 API 层"]
+        A1["分配/释放"]
+        A2["偏移/空间"]
+        A3["链操作"]
+        A4["共享/COW"]
+        A5["数据访问"]
+        A6["外部内存/DMA"]
+        A7["诊断"]
+    end
+
+    subgraph CORE["L3 缓冲区核心层 —— 只操作调用者独占的描述符，无锁"]
+        C1["Buffer 视图操作<br/>off/len/tot_len"]
+        C2["Chain 引擎<br/>cat/split/pullup"]
+        C3["Share 引擎<br/>clone/slice/COW"]
+    end
+
+    subgraph RES["L2 资源层 —— 共享可变状态，微临界区保护"]
+        R1["描述符池"]
+        R2["数据块控制与引用计数"]
+        R3["Source 分发<br/>pool / ext / heap*"]
+        R4["延迟回收队列<br/>侵入式链表"]
+    end
+
+    subgraph MEM["L1 内存后端"]
+        M1["固定块池引擎 ×N 级"]
+        M2["外部内存控制对象池"]
+        M3["堆 Source（扩展）"]
+    end
+
+    subgraph PORT["L0 端口层"]
+        P1["临界区/原子"]
+        P2["Cache 维护"]
+        P3["地址转换"]
+        P4["服务通知/等待"]
+        P5["断言/日志/上下文识别"]
+    end
+
+    SVC["可选服务上下文 mb_service<br/>外部回收 / 等待者唤醒 / 低水位事件 / 审计"]
+
+    APP --> API --> CORE --> RES --> MEM
+    RES --> PORT
+    MEM --> PORT
+    RES -. "延迟工作" .-> SVC
+    SVC --> RES
+    SVC --> PORT

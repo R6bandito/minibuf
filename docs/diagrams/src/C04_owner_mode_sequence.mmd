@@ -1,0 +1,14 @@
+sequenceDiagram
+    autonumber
+    participant T as 客户任务
+    participant Q as 请求队列（有界，仅 alloc 类）
+    participant FL as 释放链（侵入式，无界）
+    participant M as Manager
+    T->>Q: req{op=ALLOC, size, headroom, reply=&slot}
+    Note over T: 阻塞在任务通知上
+    Q->>M: 出队
+    M->>M: 执行（单上下文，无临界区）
+    M-->>T: slot = buf，notify(T)
+    T->>T: 使用 buf（所有权在 T）
+    T->>FL: free(buf)：desc.state=QUEUED，挂释放链（不阻塞、不失败）
+    FL->>M: Manager 批量处理释放链

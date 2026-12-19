@@ -1,0 +1,179 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="610" viewBox="0 0 1200 610">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#333"/>
+    </marker>
+    <style>
+      text{font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;font-size:12px;fill:#222}
+      .mono{font-family:Consolas,"Courier New",monospace;font-size:11.5px}
+      .t{font-size:18px;font-weight:bold}
+      .h{font-size:13.5px;font-weight:bold}
+      .s{font-size:10.5px;fill:#444}
+      .c{text-anchor:middle}
+      .used{fill:#cdeccd;stroke:#3c763d}
+      .shared{fill:#ffd8a8;stroke:#c0703a}
+      .free{fill:#e9e9e9;stroke:#9a9a9a}
+      .box{fill:#ffffff;stroke:#4a6fa5}
+      .ln{stroke:#333;stroke-width:1.3;fill:none}
+    </style>
+  </defs>
+  <rect width="1200" height="610" fill="#ffffff"/>
+  <text x="600" y="32" class="t c">M01 内存池组织：描述符 / 带外块控制表 / Payload 的对应关系</text>
+
+  <!-- ===== 普通 SRAM ===== -->
+  <rect x="30" y="50" width="540" height="440" rx="8" fill="#f3f7ff" stroke="#4a6fa5" stroke-width="1.5"/>
+  <text x="45" y="68" class="h">普通 SRAM（.bss）— 只放元数据</text>
+  <rect x="50" y="78" width="230" height="24" class="box"/>
+  <text x="165" y="94" class="c s">mb_core（池表、空闲头、reclaim 链头）</text>
+  <rect x="290" y="78" width="270" height="24" class="box"/>
+  <text x="425" y="94" class="c s">pool_rt[3]（free_head / free_cnt / min_free / reserve）</text>
+
+  <!-- ext_pool -->
+  <text x="45" y="145" class="h">ext_pool[8]</text>
+  <text x="45" y="159" class="s">24 B/个</text>
+  <rect x="170" y="130" width="66" height="32" class="used"/>
+  <text x="203" y="143" class="c s">e0</text><text x="203" y="156" class="c s">ref=1 EXT</text>
+  <rect x="240" y="130" width="66" height="32" class="free"/><text x="273" y="150" class="c s">free</text>
+  <rect x="310" y="130" width="66" height="32" class="free"/><text x="343" y="150" class="c s">free</text>
+  <rect x="380" y="130" width="66" height="32" class="free"/><text x="413" y="150" class="c s">free</text>
+  <text x="456" y="150" class="s">…</text>
+
+  <!-- desc_pool -->
+  <text x="45" y="225" class="h">desc_pool[96]</text>
+  <text x="45" y="239" class="s">16 B/个</text>
+  <g>
+    <rect x="170" y="210" width="44" height="34" class="used"/><text x="192" y="224" class="c s">d0</text><text x="192" y="238" class="c s">OWN</text>
+    <rect x="218" y="210" width="44" height="34" class="used"/><text x="240" y="224" class="c s">d1</text><text x="240" y="238" class="c s">OWN</text>
+    <rect x="266" y="210" width="44" height="34" class="used"/><text x="288" y="224" class="c s">d2</text><text x="288" y="238" class="c s">OWN</text>
+    <rect x="314" y="210" width="44" height="34" class="used"/><text x="336" y="224" class="c s">d3</text><text x="336" y="238" class="c s">OWN</text>
+    <rect x="362" y="210" width="44" height="34" class="free"/><text x="384" y="224" class="c s">d4</text><text x="384" y="238" class="c s">free</text>
+    <rect x="410" y="210" width="44" height="34" class="free"/><text x="432" y="224" class="c s">d5</text><text x="432" y="238" class="c s">free</text>
+    <rect x="458" y="210" width="44" height="34" class="free"/><text x="480" y="224" class="c s">d6</text><text x="480" y="238" class="c s">free</text>
+    <rect x="506" y="210" width="44" height="34" class="free"/><text x="528" y="224" class="c s">d7</text><text x="528" y="238" class="c s">free</text>
+    <text x="555" y="230" class="s">…</text>
+  </g>
+  <text x="362" y="262" class="s">d4→d5→d6→d7→…：空闲时 next 作侵入式空闲链</text>
+
+  <!-- ctrl tables -->
+  <text x="45" y="315" class="h">ctrl0[32]</text><text x="45" y="329" class="s">4 B/项</text>
+  <g>
+    <rect x="170" y="300" width="44" height="34" class="used"/><text x="192" y="313" class="c s">[0]</text><text x="192" y="328" class="c s">ref=1</text>
+    <rect x="218" y="300" width="44" height="34" class="free"/><text x="240" y="313" class="c s">[1]</text><text x="240" y="328" class="c s">F</text>
+    <rect x="266" y="300" width="44" height="34" class="used"/><text x="288" y="313" class="c s">[2]</text><text x="288" y="328" class="c s">ref=1</text>
+    <rect x="314" y="300" width="44" height="34" class="shared"/><text x="336" y="313" class="c s">[3]</text><text x="336" y="328" class="c s">ref=2</text>
+    <rect x="362" y="300" width="44" height="34" class="free"/><text x="384" y="313" class="c s">[4]</text><text x="384" y="328" class="c s">F</text>
+    <rect x="410" y="300" width="44" height="34" class="free"/><text x="432" y="313" class="c s">[5]</text><text x="432" y="328" class="c s">F</text>
+    <rect x="458" y="300" width="44" height="34" class="used"/><text x="480" y="313" class="c s">[6]</text><text x="480" y="328" class="c s">ref=1</text>
+    <rect x="506" y="300" width="44" height="34" class="free"/><text x="528" y="313" class="c s">[7]</text><text x="528" y="328" class="c s">F</text>
+    <text x="555" y="320" class="s">…</text>
+  </g>
+  <text x="170" y="349" class="s">ctrl0[3] 被 d1、d2 两个描述符引用 → ref=2，两个视图都只读</text>
+
+  <text x="45" y="375" class="h">ctrl1[16]</text><text x="45" y="389" class="s">4 B/项</text>
+  <g>
+    <rect x="170" y="360" width="44" height="34" class="used"/><text x="192" y="373" class="c s">[0]</text><text x="192" y="388" class="c s">ref=1</text>
+    <rect x="218" y="360" width="44" height="34" class="free"/><text x="240" y="373" class="c s">[1]</text><text x="240" y="388" class="c s">F→5</text>
+    <rect x="266" y="360" width="44" height="34" class="used"/><text x="288" y="373" class="c s">[2]</text><text x="288" y="388" class="c s">ref=1</text>
+    <rect x="314" y="360" width="44" height="34" class="free"/><text x="336" y="373" class="c s">[3]</text><text x="336" y="388" class="c s">F→1</text>
+    <rect x="362" y="360" width="44" height="34" class="used"/><text x="384" y="373" class="c s">[4]</text><text x="384" y="388" class="c s">ref=1</text>
+    <rect x="410" y="360" width="44" height="34" class="free"/><text x="432" y="373" class="c s">[5]</text><text x="432" y="388" class="c s">F→∅</text>
+    <rect x="458" y="360" width="44" height="34" class="used"/><text x="480" y="373" class="c s">[6]</text><text x="480" y="388" class="c s">ref=1</text>
+    <rect x="506" y="360" width="44" height="34" class="used"/><text x="528" y="373" class="c s">[7]</text><text x="528" y="388" class="c s">ref=1</text>
+    <text x="555" y="380" class="s">…</text>
+  </g>
+  <text x="170" y="409" class="s">free_head=3 → [3] → [1] → [5] → ∅（空闲项的 ref 字段复用为 next 索引，并置 FREE 位）</text>
+
+  <text x="45" y="435" class="h">ctrl2[16]</text><text x="45" y="449" class="s">4 B/项</text>
+  <g>
+    <rect x="170" y="420" width="44" height="34" class="used"/><text x="192" y="433" class="c s">[0]</text><text x="192" y="448" class="c s">ref=1</text>
+    <rect x="218" y="420" width="44" height="34" class="used"/><text x="240" y="433" class="c s">[1]</text><text x="240" y="448" class="c s">ref=1</text>
+    <rect x="266" y="420" width="44" height="34" class="free"/><text x="288" y="433" class="c s">[2]</text><text x="288" y="448" class="c s">F</text>
+    <rect x="314" y="420" width="44" height="34" class="free"/><text x="336" y="433" class="c s">[3]</text><text x="336" y="448" class="c s">F</text>
+    <rect x="362" y="420" width="44" height="34" class="used"/><text x="384" y="433" class="c s">[4]</text><text x="384" y="448" class="c s">ref=1</text>
+    <rect x="410" y="420" width="44" height="34" class="free"/><text x="432" y="433" class="c s">[5]</text><text x="432" y="448" class="c s">F</text>
+    <rect x="458" y="420" width="44" height="34" class="free"/><text x="480" y="433" class="c s">[6]</text><text x="480" y="448" class="c s">F</text>
+    <rect x="506" y="420" width="44" height="34" class="free"/><text x="528" y="433" class="c s">[7]</text><text x="528" y="448" class="c s">F</text>
+    <text x="555" y="440" class="s">…</text>
+  </g>
+  <text x="170" y="474" class="s">控制表与 Payload 物理分离：Payload 区中不写入任何 CPU 元数据</text>
+
+  <!-- desc -> ctrl / ext pointers -->
+  <path d="M192,244 L192,298" class="ln" marker-end="url(#arr)"/>
+  <path d="M240,244 L333,298" class="ln" marker-end="url(#arr)"/>
+  <path d="M288,244 L336,298" class="ln" marker-end="url(#arr)"/>
+  <path d="M336,210 L212,164" class="ln" marker-end="url(#arr)"/>
+  <text x="196" y="276" class="s">blk</text>
+  <text x="290" y="196" class="s">blk</text>
+
+  <!-- ext -> external memory -->
+  <path d="M203,130 V118 H656" class="ln" stroke-dasharray="5,3" marker-end="url(#arr)"/>
+  <text x="430" y="114" class="s">e0.base（指向外部存储）</text>
+
+  <!-- ===== 外部内存 ===== -->
+  <rect x="640" y="80" width="530" height="110" rx="8" fill="#f6f6f6" stroke="#777" stroke-dasharray="6,4" stroke-width="1.5"/>
+  <text x="655" y="100" class="h">外部内存（MiniBuf 不拥有存储，只经 ext 控制对象引用）</text>
+  <rect x="660" y="110" width="300" height="36" fill="#d9e8fb" stroke="#4a6fa5"/>
+  <text x="810" y="132" class="c s">驱动 RX 环 slot k（DMA 可达，32 B 对齐）</text>
+  <rect x="980" y="110" width="170" height="36" fill="#eeeeee" stroke="#888"/>
+  <text x="1065" y="132" class="c s">Flash 常量（bflags.RO）</text>
+  <text x="655" y="176" class="s">ref→0：free_fn(arg, base) 把存储归还原主人；回调不能在 ISR 执行时，经 reclaim 链延迟到 mb_service</text>
+
+  <!-- ===== DMA RAM ===== -->
+  <rect x="640" y="250" width="530" height="220" rx="8" fill="#fff6ee" stroke="#c0703a" stroke-width="1.5"/>
+  <text x="655" y="270" class="h">DMA 可达 RAM（.dma_bss，基址与块长按 Cache 行对齐）— 只放 Payload</text>
+
+  <text x="660" y="295" class="s">Pool0 Payload：32 × 128 B = 4 KB</text>
+  <g>
+    <rect x="660" y="300" width="52" height="34" class="used"/><text x="686" y="321" class="c s">b0</text>
+    <rect x="716" y="300" width="52" height="34" class="free"/><text x="742" y="321" class="c s">b1</text>
+    <rect x="772" y="300" width="52" height="34" class="used"/><text x="798" y="321" class="c s">b2</text>
+    <rect x="828" y="300" width="52" height="34" class="shared"/><text x="854" y="321" class="c s">b3</text>
+    <rect x="884" y="300" width="52" height="34" class="free"/><text x="910" y="321" class="c s">b4</text>
+    <rect x="940" y="300" width="52" height="34" class="free"/><text x="966" y="321" class="c s">b5</text>
+    <rect x="996" y="300" width="52" height="34" class="used"/><text x="1022" y="321" class="c s">b6</text>
+    <rect x="1052" y="300" width="52" height="34" class="free"/><text x="1078" y="321" class="c s">b7</text>
+    <text x="1112" y="321" class="s">… ×32</text>
+  </g>
+
+  <text x="660" y="355" class="s">Pool1 Payload：16 × 512 B = 8 KB</text>
+  <g>
+    <rect x="660" y="360" width="64" height="34" class="used"/><text x="692" y="381" class="c s">b0</text>
+    <rect x="728" y="360" width="64" height="34" class="free"/><text x="760" y="381" class="c s">b1</text>
+    <rect x="796" y="360" width="64" height="34" class="used"/><text x="828" y="381" class="c s">b2</text>
+    <rect x="864" y="360" width="64" height="34" class="free"/><text x="896" y="381" class="c s">b3</text>
+    <rect x="932" y="360" width="64" height="34" class="used"/><text x="964" y="381" class="c s">b4</text>
+    <rect x="1000" y="360" width="64" height="34" class="free"/><text x="1032" y="381" class="c s">b5</text>
+    <text x="1072" y="381" class="s">… ×16</text>
+  </g>
+
+  <text x="660" y="415" class="s">Pool2 Payload：16 × 1536 B = 24 KB</text>
+  <g>
+    <rect x="660" y="420" width="100" height="34" class="used"/><text x="710" y="441" class="c s">b0</text>
+    <rect x="764" y="420" width="100" height="34" class="used"/><text x="814" y="441" class="c s">b1</text>
+    <rect x="868" y="420" width="100" height="34" class="free"/><text x="918" y="441" class="c s">b2</text>
+    <rect x="972" y="420" width="100" height="34" class="free"/><text x="1022" y="441" class="c s">b3</text>
+    <text x="1080" y="441" class="s">… ×16</text>
+  </g>
+
+  <!-- 1:1 mapping -->
+  <path d="M552,317 L654,317" class="ln" stroke-width="2" marker-end="url(#arr)"/>
+  <path d="M552,377 L654,377" class="ln" stroke-width="2" marker-end="url(#arr)"/>
+  <path d="M552,437 L654,437" class="ln" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="600" y="311" class="c s">i ↔ i</text>
+  <text x="600" y="371" class="c s">i ↔ i</text>
+  <text x="600" y="431" class="c s">i ↔ i</text>
+
+  <text x="640" y="494" class="mono">block_addr(i) = pool.base + i × blk_size</text>
+  <text x="640" y="512" class="mono">index(addr)   = (addr − pool.base) / blk_size     index(ctrl) = ctrl − pool.ctrl</text>
+
+  <!-- Flash -->
+  <rect x="30" y="505" width="540" height="40" rx="6" fill="#f0f0f0" stroke="#888"/>
+  <text x="45" y="530" class="s">Flash / ROM：pool_cfg[3] = {base, ctrl, blk_size, count, attr, align}（只读配置，不占 RAM）</text>
+
+  <!-- Legend -->
+  <rect x="40" y="568" width="22" height="16" class="used"/><text x="68" y="581" class="s">已分配·独占（ref=1，可写）</text>
+  <rect x="250" y="568" width="22" height="16" class="shared"/><text x="278" y="581" class="s">已分配·共享（ref≥2，只读）</text>
+  <rect x="460" y="568" width="22" height="16" class="free"/><text x="488" y="581" class="s">空闲（F，位于空闲链）</text>
+  <path d="M640,576 L690,576" class="ln" marker-end="url(#arr)"/><text x="698" y="581" class="s">指针 / 引用</text>
+  <path d="M800,576 L850,576" class="ln" stroke-dasharray="5,3" marker-end="url(#arr)"/><text x="858" y="581" class="s">外部存储引用</text>
+</svg>

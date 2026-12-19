@@ -1,0 +1,17 @@
+sequenceDiagram
+    autonumber
+    participant ISR as ISR（最后一个持有者）
+    participant RES as 资源层（临界区）
+    participant PORT as 端口层
+    participant SVC as mb_service（任务或主循环）
+    participant OWN as 外部内存主人
+    ISR->>RES: free(buf)
+    RES->>RES: ref-- = 0，外部块回调不可在 ISR 执行
+    RES->>RES: ext.link 挂入 reclaim_head（侵入式，不分配内存，不会满）
+    RES->>PORT: notify_service()（ISR 安全：任务通知 / 事件位 / 主循环标志）
+    PORT-->>SVC: 唤醒
+    SVC->>RES: 临界区内摘下整条 reclaim 链
+    loop 每个外部块
+        SVC->>OWN: free_fn(arg, base)（任务上下文，可阻塞）
+        SVC->>RES: ext 控制对象归还 ext_pool
+    end

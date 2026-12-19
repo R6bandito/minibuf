@@ -1,0 +1,11 @@
+stateDiagram-v2
+    [*] --> FREE : mb_init 建池
+    FREE --> OWNED : alloc / clone / slice / split / ext_attach
+    OWNED --> OWNED : push pull put trim cat 所有权转移 O2
+    OWNED --> DEV : dma_rx_post / dma_tx_map
+    DEV --> OWNED : dma_rx_complete / dma_tx_unmap
+    OWNED --> QUEUED : 严格模式提交请求
+    QUEUED --> OWNED : 请求完成 回复
+    OWNED --> FREE : mb_free 或 cat 后被吸收的头标记清除
+    QUEUED --> FREE : 异步 free 请求执行
+    FREE --> FREE : 二次释放 检测并报错

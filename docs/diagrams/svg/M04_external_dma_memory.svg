@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="860" viewBox="0 0 1200 860">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#333"/>
+    </marker>
+    <style>
+      text{font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;font-size:12px;fill:#222}
+      .mono{font-family:Consolas,"Courier New",monospace;font-size:11px;fill:#333}
+      .t{font-size:18px;font-weight:bold}
+      .h{font-size:13.5px;font-weight:bold}
+      .s{font-size:10.5px;fill:#444}
+      .c{text-anchor:middle}
+      .desc{fill:#d6e4f7;stroke:#2c5aa0;stroke-width:1.6}
+      .ext{fill:#fdeccf;stroke:#c0703a;stroke-width:1.6}
+      .ln{stroke:#333;stroke-width:1.4;fill:none}
+      .dash{stroke:#555;stroke-width:1.4;fill:none;stroke-dasharray:6,4}
+      .step{fill:#fff;stroke:#4a6fa5}
+      .warn{fill:#b33}
+    </style>
+  </defs>
+  <rect width="1200" height="860" fill="#fff"/>
+  <text x="600" y="32" class="t c">M04 外部 DMA 内存的接入、Cache 约束与释放</text>
+
+  <!-- ========== Region MiniBuf ========== -->
+  <rect x="20" y="50" width="520" height="330" rx="8" fill="#f3f7ff" stroke="#4a6fa5" stroke-width="1.5"/>
+  <text x="35" y="70" class="h">普通 SRAM：MiniBuf 元数据</text>
+
+  <rect x="50" y="90" width="210" height="110" class="desc"/>
+  <text x="155" y="110" class="c h">desc d（16 B）</text>
+  <text x="62" y="130" class="mono">next    = NULL</text>
+  <text x="62" y="146" class="mono">blk     = &amp;e.hdr  ──►</text>
+  <text x="62" y="162" class="mono">off=0  len=1514 tot=1514</text>
+  <text x="62" y="178" class="mono">flags=HEAD  state=OWNED</text>
+
+  <rect x="290" y="90" width="230" height="200" class="ext"/>
+  <text x="405" y="110" class="c h">mb_ext e（24 B，来自 ext_pool）</text>
+  <rect x="290" y="118" width="230" height="30" fill="#fff6e6" stroke="#c0703a"/>
+  <text x="300" y="137" class="mono">hdr: ref=1 src=0xFF  EXT|DMA|CACHED</text>
+  <text x="300" y="168" class="mono">base     = 0x2400_0000</text>
+  <text x="300" y="186" class="mono">cap      = 1536</text>
+  <text x="300" y="204" class="mono">free_fn  = drv_rx_recycle</text>
+  <text x="300" y="222" class="mono">free_arg = &amp;drv  (slot k)</text>
+  <text x="300" y="240" class="mono">link     = 空闲链 / reclaim 链</text>
+  <text x="300" y="262" class="s">hdr 是首成员 → desc.blk 对池块 / 外部块同构</text>
+  <text x="300" y="278" class="s">src_id=0xFF → 释放时走外部回收分支</text>
+
+  <path d="M260,146 L288,133" class="ln" marker-end="url(#arr)"/>
+
+  <rect x="50" y="225" width="210" height="130" fill="#fff" stroke="#999" stroke-dasharray="4,3"/>
+  <text x="155" y="245" class="c h">所有权与责任</text>
+  <text x="60" y="265" class="s">d：归调用者 / 当前持有任务</text>
+  <text x="60" y="281" class="s">e：归 MiniBuf（ref 管理）</text>
+  <text x="60" y="297" class="s">存储：物理上仍属驱动，</text>
+  <text x="60" y="313" class="s">  MiniBuf 只拥有"回收责任"</text>
+  <text x="60" y="329" class="s">attach 失败 → 责任仍在调用者，</text>
+  <text x="60" y="345" class="s">  free_fn 不会被调用</text>
+
+  <!-- ========== Region DMA memory ========== -->
+  <rect x="600" y="50" width="580" height="330" rx="8" fill="#fff6ee" stroke="#c0703a" stroke-width="1.5"/>
+  <text x="615" y="70" class="h">驱动私有 / 外部内存（DMA 可达，Cache 行 32 B 对齐）</text>
+
+  <text x="620" y="96" class="s">RX 环（共 N 个 slot，每个 1536 B）</text>
+  <rect x="620" y="106" width="150" height="46" fill="#e9e9e9" stroke="#999"/><text x="695" y="134" class="c s">slot k-1（设备持有）</text>
+  <rect x="774" y="106" width="200" height="46" fill="#cdeccd" stroke="#3c763d" stroke-width="2"/><text x="874" y="134" class="c s">slot k ← e.base</text>
+  <rect x="978" y="106" width="150" height="46" fill="#e9e9e9" stroke="#999"/><text x="1053" y="134" class="c s">slot k+1（设备持有）</text>
+
+  <text x="620" y="182" class="s">slot k 放大（1536 B = 48 个 Cache 行）</text>
+  <rect x="620" y="192" width="60" height="50" fill="#dbe9f7" stroke="#4a6fa5"/><text x="650" y="222" class="c s">Headroom</text>
+  <rect x="680" y="192" width="360" height="50" fill="#bfe3bf" stroke="#3c763d"/><text x="860" y="222" class="c s">以太网帧 1514 B（DMA 写入）</text>
+  <rect x="1040" y="192" width="88" height="50" fill="#fbf1c7" stroke="#a88a2a"/><text x="1084" y="222" class="c s">Tailroom</text>
+  <path d="M874,152 L860,190" class="dash" marker-end="url(#arr)"/>
+  <path d="M520,190 C560,190 580,210 618,215" class="ln" marker-end="url(#arr)"/>
+  <text x="565" y="182" class="c s">base</text>
+
+  <text x="620" y="268" class="h">约束</text>
+  <text x="620" y="288" class="s">① slot 起始地址与 cap 均为 Cache 行长度整数倍 → invalidate 整块不会误伤相邻 slot</text>
+  <text x="620" y="306" class="s">② Cache 属性由 attach 调用者声明（CACHED / NONCACHE），MiniBuf 不猜测</text>
+  <text x="620" y="324" class="s">③ RX 期间块置 DEV_OWNED，CPU 不可读写 Payload</text>
+  <text x="620" y="342" class="s">④ Flash 常量以 RO 属性接入：永远不可写，push / put / copy_in 返回 E_RO</text>
+  <text x="620" y="360" class="s">⑤ 端口层 virt_to_dev() 完成 CPU 地址 → 设备地址转换（无 MMU 时为恒等映射）</text>
+
+  <!-- ========== Release flow ========== -->
+  <rect x="20" y="400" width="1160" height="445" rx="8" fill="#fafafa" stroke="#bbb"/>
+  <text x="35" y="422" class="h">释放路径：最后一个引用释放（free → ref=0）</text>
+
+  <rect x="40" y="440" width="200" height="50" class="step"/>
+  <text x="140" y="461" class="c">mb_free(d)</text><text x="140" y="477" class="c s">临界区 { e.hdr.ref-- → 0 }</text>
+
+  <path d="M240,465 L290,465" class="ln" marker-end="url(#arr)"/>
+  <polygon points="290,465 395,430 500,465 395,500" fill="#fff" stroke="#4a6fa5"/>
+  <text x="395" y="462" class="c s">free_fn 为空，或</text><text x="395" y="476" class="c s">ISR_SAFE，或任务上下文？</text>
+
+  <path d="M500,465 L560,465" class="ln" marker-end="url(#arr)"/><text x="530" y="458" class="c s" style="fill:#2c7a2c">是</text>
+  <rect x="560" y="440" width="250" height="50" class="step"/>
+  <text x="685" y="461" class="c">出临界区后就地调用</text><text x="685" y="477" class="c s">free_fn(arg, base)</text>
+
+  <path d="M395,500 L395,560" class="ln" marker-end="url(#arr)"/><text x="410" y="535" class="s" style="fill:#b33">否</text>
+  <rect x="270" y="560" width="250" height="60" class="step"/>
+  <text x="395" y="580" class="c">置 RECLAIM_PENDING</text><text x="395" y="596" class="c s">e.link 挂入 reclaim_head（侵入式，永不"满"）</text><text x="395" y="610" class="c s">notify_service()（ISR 安全）</text>
+
+  <path d="M520,590 L580,590" class="ln" marker-end="url(#arr)"/>
+  <rect x="580" y="560" width="230" height="60" class="step"/>
+  <text x="695" y="580" class="c">mb_service（任务 / 主循环）</text><text x="695" y="596" class="c s">临界区内摘下整条链</text><text x="695" y="610" class="c s">逐个调用 free_fn（可阻塞）</text>
+
+  <path d="M810,465 L860,465 L860,520" class="ln"/>
+  <path d="M810,590 L860,590 L860,540" class="ln"/>
+  <path d="M860,520 L860,540" class="ln" marker-end="url(#arr)"/>
+  <rect x="760" y="540" width="200" height="1" fill="none"/>
+  <rect x="860" y="500" width="300" height="70" class="step" style="stroke:#3c763d"/>
+  <text x="1010" y="522" class="c">驱动回收：slot k 重新上环</text>
+  <text x="1010" y="540" class="c s">e 控制对象归还 ext_pool（link 复用为空闲链）</text>
+  <text x="1010" y="556" class="c s">d 的 state=FREE，压回 desc_pool</text>
+
+  <!-- Rules box -->
+  <rect x="40" y="650" width="1120" height="180" rx="6" fill="#fff" stroke="#999"/>
+  <text x="55" y="672" class="h">关键规则</text>
+  <text x="55" y="694" class="s">R1  外部 free_fn 永远不在临界区内执行（防止回调重入 MiniBuf 导致死锁，也避免关中断时间失控）。</text>
+  <text x="55" y="712" class="s">R2  free_fn 内允许再调用 alloc / free（例如驱动回收时补环）；禁止递归调用 mb_service。【待确认 Q11】</text>
+  <text x="55" y="730" class="s">R3  clone 外部块只增加 e.hdr.ref，不增加 free_fn 调用次数：无论多少视图，free_fn 恰好调用一次。</text>
+  <text x="55" y="748" class="s">R4  ext_attach 在 ext_pool 耗尽时返回 E_NODESC（或 E_NOMEM），此时 free_fn 不被调用，存储仍归调用者。</text>
+  <text x="55" y="766" class="s">R5  RX：dma_rx_post 前要求 writable（独占）→ 先 invalidate 整块 → 置 DEV_OWNED；dma_rx_complete 后再次 invalidate 实际数据范围，丢弃推测预取的旧行。</text>
+  <text x="55" y="784" class="s">R6  TX：dma_tx_map 先 clean（回写）数据范围；TX 期间不需要 DEV_OWNED，因为共享块天然只读，独占块由驱动持有，其他任务无法访问。</text>
+  <text x="55" y="802" class="s">R7  DMA 完成中断里只有"物理地址"时，用 mb_from_addr(addr) 反查池块（O(1)）；外部块由驱动自己维护 slot → desc 映射。</text>
+</svg>

@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.16)
+project(minibuf C)
+
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+
+add_library(minibuf STATIC
+    src/mb_pool.c
+    src/mb_desc.c
+    src/mb_buf.c
+)
+
+target_include_directories(minibuf PUBLIC include)
+target_compile_options(minibuf PRIVATE -Wall -Wextra)
+
+add_executable(test_m1 tests/test_m1.c)
+target_link_libraries(test_m1 PRIVATE minibuf)
+target_compile_options(test_m1 PRIVATE -Wall -Wextra)

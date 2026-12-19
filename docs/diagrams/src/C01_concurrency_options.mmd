@@ -1,0 +1,22 @@
+flowchart TB
+    subgraph A["方案 A：严格 Owner Manager（候选方案）"]
+        TA1["任务1"] -->|"req{op,ptr,arg}"| QA[("线程安全请求队列")]
+        TA2["任务2"] -->|req| QA
+        IA["ISR"] -->|"仅异步 req"| QA
+        QA --> MA["MiniBuf Manager<br/>唯一可触碰元数据的上下文"]
+        MA -->|reply| TA1
+        MA -->|reply| TA2
+        MA --> RA[("池 / 引用计数")]
+    end
+    subgraph B["方案 B：Mutex 保护"]
+        TB1["任务1"] --> LB{{"mutex"}}
+        TB2["任务2"] --> LB
+        IB["ISR ✗ 不能用 mutex"] -.-> LB
+        LB --> RB[("池 / 引用计数")]
+    end
+    subgraph C["方案 C：混合（推荐）"]
+        TC1["任务1"] -->|"直接调用<br/>微临界区"| RC[("池 / 引用计数")]
+        TC2["任务2"] -->|直接调用| RC
+        IC["ISR"] -->|直接调用| RC
+        RC -->|"侵入式回收链<br/>不会满"| SC["服务上下文（可选）<br/>外部回收 / 等待者 / 审计"]
+    end

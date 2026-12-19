@@ -1,0 +1,11 @@
+flowchart TD
+    A0["mb_alloc(size, headroom, flags)"] --> A1{"参数检查<br/>need 未超过最大规格？"}
+    A1 -- 否 --> AE1["E_INVAL"]
+    A1 -- 是 --> A2["规格选择（3.7）→ 池 i"]
+    A2 --> A3["临界区 ENTER"]
+    A3 --> A4{"desc_free_cnt > 0<br/>且池 i 可用"}
+    A4 -- 否 --> A5["临界区 EXIT"] --> AE2["E_NOMEM<br/>统计 / 低水位事件"]
+    A4 -- 是 --> A6["弹出描述符 d<br/>弹出块索引 k<br/>ctrl[k] = {ref=1, src=i, 清 FREE}<br/>更新 free_cnt / min_free"]
+    A6 --> A7["临界区 EXIT"]
+    A7 --> A8["临界区外初始化 d：<br/>next=NULL, blk=&ctrl[k]<br/>off=headroom, len=size<br/>tot_len=size, flags=HEAD<br/>state=OWNED"]
+    A8 --> A9["返回 d：所有权归调用者"]

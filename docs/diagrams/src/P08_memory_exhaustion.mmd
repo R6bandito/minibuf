@@ -1,0 +1,7 @@
+flowchart LR
+    E0["分配失败"] --> E1["升级到更大规格<br/>（可选 FALLBACK_UP）"]
+    E1 --> E2["分段链式分配<br/>（可选 ALLOW_CHAIN）"]
+    E2 --> E3["保留水位<br/>仅 PRIO_CRITICAL 可用"]
+    E3 --> E4["返回 E_NOMEM<br/>fail_cnt++，置 LOW_MEM 事件"]
+    E4 --> E5["调用者决策：丢弃 / 背压 / 重试"]
+    E4 -.可选扩展.-> E6["mb_alloc_wait(timeout)<br/>阻塞到有块释放（仅任务上下文）"]

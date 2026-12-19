@@ -1,0 +1,13 @@
+flowchart TD
+    S0["mb_split(head, at, &tail)"] --> S1{"0 < at < tot_len ?"}
+    S1 -- 否 --> SE["E_RANGE（不改任何状态）"]
+    S1 -- 是 --> S2["遍历找到切点段 seg 与段内偏移 r"]
+    S2 --> S3{"r == 0 ?（切点在段边界）"}
+    S3 -- 是 --> S4["前一段.next = NULL<br/>tail = seg，置 HEAD"]
+    S3 -- 否 --> S5{"拷贝阈值策略：<br/>剩余部分 < COPYBREAK ?"}
+    S5 -- 是 --> S6["分配小块并复制尾部 r..len<br/>原块保持独占可写"]
+    S5 -- 否 --> S7["分配新描述符 t，blk.ref++<br/>t.off = seg.off + r，t.len = seg.len - r<br/>seg.len = r"]
+    S6 --> S8["重算两个头段的 tot_len"]
+    S7 --> S8
+    S4 --> S8
+    S8 --> S9["返回 OK，tail 所有权归调用者"]

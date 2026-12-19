@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="660" viewBox="0 0 1100 660">
+  <defs>
+    <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="6" height="6" fill="#dbe9f7"/>
+      <line x1="0" y1="0" x2="0" y2="6" stroke="#7da3c9" stroke-width="2"/>
+    </pattern>
+    <style>
+      text{font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;font-size:12px;fill:#222}
+      .mono{font-family:Consolas,"Courier New",monospace;font-size:11.5px;fill:#333}
+      .t{font-size:18px;font-weight:bold}
+      .h{font-size:13px;font-weight:bold}
+      .s{font-size:10.5px;fill:#444}
+      .c{text-anchor:middle}
+      .hr{fill:#dbe9f7;stroke:#4a6fa5}
+      .pl{fill:#bfe3bf;stroke:#3c763d}
+      .tr{fill:#fbf1c7;stroke:#a88a2a}
+      .nw{fill:#3c8d3c;stroke:#245a24}
+      .cut{fill:none;stroke:#b33;stroke-width:1.4;stroke-dasharray:5,3}
+    </style>
+  </defs>
+  <rect width="1100" height="660" fill="#fff"/>
+  <text x="550" y="30" class="t c">M02 单缓冲区内存布局与偏移操作（以 Pool1 的 512 B 块为例）</text>
+
+  <!-- axis -->
+  <line x1="80" y1="70" x2="1001.6" y2="70" stroke="#333"/>
+  <line x1="80" y1="64" x2="80" y2="76" stroke="#333"/><text x="80" y="58" class="c s">0 = blk.base</text>
+  <line x1="310.4" y1="66" x2="310.4" y2="74" stroke="#333"/><text x="310.4" y="58" class="c s">128</text>
+  <line x1="540.8" y1="66" x2="540.8" y2="74" stroke="#333"/><text x="540.8" y="58" class="c s">256</text>
+  <line x1="771.2" y1="66" x2="771.2" y2="74" stroke="#333"/><text x="771.2" y="58" class="c s">384</text>
+  <line x1="1001.6" y1="64" x2="1001.6" y2="76" stroke="#333"/><text x="1001.6" y="58" class="c s">512 = cap</text>
+  <text x="540" y="88" class="c s">块基址与容量由 blk 控制头推导；描述符只存 off / len</text>
+
+  <!-- Row 1 alloc -->
+  <text x="80" y="110" class="h">① alloc(size=200, headroom=64)</text>
+  <rect x="80" y="118" width="115.2" height="44" class="hr"/>
+  <rect x="195.2" y="118" width="360" height="44" class="pl"/>
+  <rect x="555.2" y="118" width="446.4" height="44" class="tr"/>
+  <text x="137.6" y="144" class="c">Headroom 64</text>
+  <text x="375.2" y="144" class="c">Payload 200</text>
+  <text x="778.4" y="144" class="c">Tailroom 248</text>
+  <text x="80" y="180" class="mono">off=64  len=200  tot_len=200   data = base + off   tailroom = cap − off − len = 248</text>
+
+  <!-- Row 2 push -->
+  <text x="80" y="210" class="h">② push(14)：前插以太网头</text>
+  <rect x="80" y="218" width="90" height="44" class="hr"/>
+  <rect x="170" y="218" width="25.2" height="44" class="nw"/>
+  <rect x="195.2" y="218" width="360" height="44" class="pl"/>
+  <rect x="555.2" y="218" width="446.4" height="44" class="tr"/>
+  <text x="125" y="244" class="c">Headroom 50</text>
+  <text x="182.6" y="244" class="c s" style="fill:#fff">14</text>
+  <text x="375.2" y="244" class="c">Payload（len=214，含新头）</text>
+  <text x="778.4" y="244" class="c">Tailroom 248</text>
+  <text x="80" y="280" class="mono">off=50  len=214  tot_len=214   前置条件：writable 且 off ≥ 14，否则 E_SHARED / E_NOROOM → 可用 prepend</text>
+
+  <!-- Row 3 pull -->
+  <text x="80" y="310" class="h">③ pull(14)：剥离以太网头</text>
+  <rect x="80" y="318" width="90" height="44" class="hr"/>
+  <rect x="170" y="318" width="25.2" height="44" fill="url(#hatch)" stroke="#4a6fa5"/>
+  <rect x="195.2" y="318" width="360" height="44" class="pl"/>
+  <rect x="555.2" y="318" width="446.4" height="44" class="tr"/>
+  <text x="125" y="344" class="c">Headroom 64</text>
+  <text x="375.2" y="344" class="c">Payload 200</text>
+  <text x="778.4" y="344" class="c">Tailroom 248</text>
+  <text x="80" y="380" class="mono">off=64  len=200   斜线区：字节仍在块内，但已不在视图中   pull 只缩小视图，共享块也允许</text>
+
+  <!-- Row 4 put -->
+  <text x="80" y="410" class="h">④ put(4)：尾部追加 FCS</text>
+  <text x="559" y="410" class="c s">+4（FCS）</text>
+  <rect x="80" y="418" width="115.2" height="44" class="hr"/>
+  <rect x="195.2" y="418" width="360" height="44" class="pl"/>
+  <rect x="555.2" y="418" width="7.2" height="44" class="nw"/>
+  <rect x="562.4" y="418" width="439.2" height="44" class="tr"/>
+  <text x="137.6" y="444" class="c">Headroom 64</text>
+  <text x="375.2" y="444" class="c">Payload 204</text>
+  <text x="782" y="444" class="c">Tailroom 244</text>
+  <text x="80" y="480" class="mono">off=64  len=204  tailroom=244   前置条件：writable 且尾段 tailroom ≥ 4</text>
+
+  <!-- Row 5 trim -->
+  <text x="80" y="510" class="h">⑤ trim(100)：截断到 100 字节</text>
+  <rect x="80" y="518" width="115.2" height="44" class="hr"/>
+  <rect x="195.2" y="518" width="180" height="44" class="pl"/>
+  <rect x="375.2" y="518" width="626.4" height="44" class="tr"/>
+  <rect x="375.2" y="518" width="187.2" height="44" class="cut"/>
+  <text x="137.6" y="544" class="c">Headroom 64</text>
+  <text x="285.2" y="544" class="c">Payload 100</text>
+  <text x="468.8" y="538" class="c s" style="fill:#b33">原数据 104 B</text>
+  <text x="468.8" y="552" class="c s" style="fill:#b33">已在视图之外</text>
+  <text x="782" y="544" class="c">Tailroom 348（含左侧虚线区）</text>
+  <text x="80" y="580" class="mono">off=64  len=100  tailroom=348   trim 只缩小视图；完全落在截断点之后的段会被释放</text>
+
+  <!-- rules -->
+  <rect x="40" y="598" width="1020" height="48" rx="6" fill="#f7f7f7" stroke="#999"/>
+  <text x="55" y="617" class="s">写权限判据 writable = !VIEW_RO ∧ blk.ref == 1 ∧ !(RO ∨ DEV_OWNED)。push / put 把视图扩张进 Headroom / Tailroom，在共享块上这些区域可能是其他视图的数据，因此必须可写；</text>
+  <text x="55" y="635" class="s">pull / trim 只缩小视图，不暴露视图外字节，任何时候都允许。headroom() / tailroom() 在不可写时报告 0，避免调用者误判可用空间。</text>
+</svg>

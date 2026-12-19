@@ -1,0 +1,13 @@
+stateDiagram-v2
+    [*] --> FREE
+    FREE --> EXCL : 分配 ref=1
+    EXCL --> SHARED : clone/slice/split ref++
+    SHARED --> SHARED : ref++ / ref-- 且 ref>=2
+    SHARED --> EXCL : ref-- 至 1
+    EXCL --> DEV_RX : dma_rx_post 置 DEV_OWNED
+    DEV_RX --> EXCL : dma_rx_complete
+    EXCL --> RECLAIM : ref-- 至 0
+    RECLAIM --> FREE : 池块 立即归还
+    RECLAIM --> PENDING : 外部块 回调不可在当前上下文执行
+    PENDING --> FREE : mb_service 调用 free_fn 后归还 ext 控制对象
+    note right of EXCL : 仅此状态可写

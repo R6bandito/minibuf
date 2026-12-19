@@ -1,0 +1,24 @@
+sequenceDiagram
+    autonumber
+    participant DRV as 驱动
+    participant MB as MiniBuf
+    participant PORT as 端口层
+    participant HW as DMA 控制器
+    Note over DRV,HW: TX
+    DRV->>MB: dma_tx_map(buf, sg[], max)
+    MB->>MB: 逐段校验：块属性含 DMA；否则 E_NODMA
+    MB->>PORT: cache_clean(data, len)（块属性含 CACHED 时）
+    MB->>PORT: virt_to_dev(addr)
+    MB-->>DRV: 填好 sg[]，返回段数；desc.state=DEV
+    DRV->>HW: 启动
+    HW-->>DRV: 完成中断
+    DRV->>MB: dma_tx_unmap(buf)，state=OWNED
+    DRV->>MB: free(buf)
+    Note over DRV,HW: RX
+    DRV->>MB: dma_rx_post(buf)：要求 writable，置 DEV_OWNED
+    MB->>PORT: cache_invalidate(整块)（先丢弃脏行，防止回写覆盖 DMA 数据）
+    DRV->>HW: 把 dev_addr 写入接收环
+    HW-->>DRV: 接收完成
+    DRV->>MB: dma_rx_complete(buf, len)
+    MB->>PORT: cache_invalidate(data, len)（清除推测预取的旧行）
+    MB-->>DRV: 清 DEV_OWNED，len 生效

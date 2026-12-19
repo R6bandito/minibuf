@@ -1,0 +1,13 @@
+flowchart TD
+    S["请求：size, headroom, flags"] --> N["need = headroom + size + tailroom_min"]
+    N --> L{"按规格升序遍历池 i"}
+    L --> A{"blk_size_i >= need<br/>且 attr 满足 flags（如 DMA）"}
+    A -- 否 --> NX["i++"] --> L
+    A -- 是 --> R{"free_cnt_i > reserve_i<br/>或 flags 含 PRIO_CRITICAL"}
+    R -- 是 --> OK["从池 i 取块"]
+    R -- 否 --> F{"允许升级到更大规格？<br/>（策略 FALLBACK_UP）"}
+    F -- 是 --> NX
+    F -- 否 --> CH
+    L -- 遍历结束 --> CH{"flags 含 ALLOW_CHAIN？"}
+    CH -- 是 --> C["按最大可用规格分段分配<br/>全部成功才提交，否则回滚"]
+    CH -- 否 --> E["返回 MB_E_NOMEM<br/>fail_cnt++，触发低水位事件"]

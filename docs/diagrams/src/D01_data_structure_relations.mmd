@@ -1,0 +1,48 @@
+classDiagram
+    class mb_desc {
+        +next : desc_ptr
+        +blk : blk_hdr_ptr
+        +off : u16
+        +len : u16
+        +tot_len : u16
+        +flags : u8
+        +state : u8
+    }
+    class mb_blk_hdr {
+        +ref_or_next : u16
+        +src_id : u8
+        +bflags : u8
+    }
+    class mb_ext {
+        +hdr : mb_blk_hdr
+        +base : void_ptr
+        +cap : u32
+        +free_fn : fn_ptr
+        +free_arg : void_ptr
+        +link : ext_ptr
+    }
+    class mb_pool_cfg {
+        +base : void_ptr
+        +ctrl : blk_hdr_array
+        +blk_size : u16
+        +count : u16
+        +attr : u8
+    }
+    class mb_pool_rt {
+        +free_head : u16
+        +free_cnt : u16
+        +min_free : u16
+        +reserve : u16
+        +fail_cnt : u32
+    }
+    class Payload {
+        +bytes : u8[blk_size]
+        位于 DMA 或普通 RAM
+    }
+    mb_desc "N" --> "1" mb_blk_hdr : blk 引用 ref 计数
+    mb_desc "0..1" --> "1" mb_desc : next 链
+    mb_blk_hdr <|-- mb_ext : src_id = EXT
+    mb_pool_cfg "1" *-- "count" mb_blk_hdr : 带外控制表
+    mb_pool_cfg "1" *-- "count" Payload : 按索引一一对应
+    mb_pool_cfg "1" -- "1" mb_pool_rt
+    mb_ext "1" --> "1" Payload : 外部存储 非 MiniBuf 拥有

@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="950" viewBox="0 0 1200 950">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#333"/>
+    </marker>
+    <style>
+      text{font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;font-size:12px;fill:#222}
+      .mono{font-family:Consolas,"Courier New",monospace;font-size:11px;fill:#333}
+      .t{font-size:18px;font-weight:bold}
+      .h{font-size:13.5px;font-weight:bold}
+      .s{font-size:10.5px;fill:#444}
+      .c{text-anchor:middle}
+      .desc{fill:#eef3fb;stroke:#4a6fa5;stroke-width:1.3}
+      .head{fill:#d6e4f7;stroke:#2c5aa0;stroke-width:2}
+      .hr{fill:#dbe9f7;stroke:#4a6fa5}
+      .pl{fill:#cdeccd;stroke:#3c763d}
+      .sh1{fill:#ffd8a8;stroke:#c0703a}
+      .sh2{fill:#f6b26b;stroke:#c0703a}
+      .tr{fill:#fbf1c7;stroke:#a88a2a}
+      .ln{stroke:#333;stroke-width:1.3;fill:none}
+      .panel{fill:#fafafa;stroke:#bbb}
+      .warn{fill:#b33}
+    </style>
+  </defs>
+  <rect width="1200" height="950" fill="#fff"/>
+  <text x="600" y="32" class="t c">M03 链式拼接 / 拆分 / 共享与引用计数回收</text>
+
+  <!-- ============ Panel A: cat ============ -->
+  <rect x="20" y="50" width="1160" height="250" rx="8" class="panel"/>
+  <text x="40" y="74" class="h">① cat(A, B)：B 被消费，B1 的 HEAD 标志清除；0 字节复制</text>
+  <text x="40" y="94" class="s">之前：A1(HEAD, tot=300) → A2 → ∅        B1(HEAD, tot=1000) → B2 → ∅</text>
+
+  <rect x="60" y="110" width="180" height="54" class="head"/>
+  <text x="150" y="131" class="c">A1 · HEAD</text><text x="150" y="152" class="c mono">len=100  tot=1300</text>
+  <rect x="300" y="110" width="180" height="54" class="desc"/>
+  <text x="390" y="131" class="c">A2</text><text x="390" y="152" class="c mono">len=200</text>
+  <rect x="540" y="110" width="180" height="54" class="desc"/>
+  <text x="630" y="131" class="c">B1 · HEAD 已清除</text><text x="630" y="152" class="c mono">len=500  tot 失效</text>
+  <rect x="780" y="110" width="180" height="54" class="desc"/>
+  <text x="870" y="131" class="c">B2</text><text x="870" y="152" class="c mono">len=500</text>
+  <path d="M240,137 L298,137" class="ln" marker-end="url(#arr)"/>
+  <path d="M480,137 L538,137" class="ln" marker-end="url(#arr)" stroke="#2c7a2c" stroke-width="2"/>
+  <text x="509" y="128" class="c s" style="fill:#2c7a2c">新链接</text>
+  <path d="M720,137 L778,137" class="ln" marker-end="url(#arr)"/>
+  <path d="M960,137 L990,137" class="ln" marker-end="url(#arr)"/><text x="1003" y="141" class="c">∅</text>
+
+  <g>
+    <rect x="60" y="210" width="40" height="36" class="hr"/><rect x="100" y="210" width="110" height="36" class="pl"/><rect x="210" y="210" width="30" height="36" class="tr"/>
+    <rect x="300" y="210" width="30" height="36" class="hr"/><rect x="330" y="210" width="130" height="36" class="pl"/><rect x="460" y="210" width="20" height="36" class="tr"/>
+    <rect x="540" y="210" width="30" height="36" class="hr"/><rect x="570" y="210" width="140" height="36" class="pl"/><rect x="710" y="210" width="10" height="36" class="tr"/>
+    <rect x="780" y="210" width="10" height="36" class="hr"/><rect x="790" y="210" width="150" height="36" class="pl"/><rect x="940" y="210" width="20" height="36" class="tr"/>
+  </g>
+  <text x="150" y="262" class="c s">blkX ref=1（Pool0）</text>
+  <text x="390" y="262" class="c s">blkY ref=1（Pool1）</text>
+  <text x="630" y="262" class="c s">blkZ ref=1（Pool1）</text>
+  <text x="870" y="262" class="c s">blkW ref=1（Pool1）</text>
+  <path d="M150,164 L150,208" class="ln" marker-end="url(#arr)"/>
+  <path d="M390,164 L390,208" class="ln" marker-end="url(#arr)"/>
+  <path d="M630,164 L630,208" class="ln" marker-end="url(#arr)"/>
+  <path d="M870,164 L870,208" class="ln" marker-end="url(#arr)"/>
+  <text x="40" y="288" class="s">代价：找到 A 的尾段为 O(A 的段数)；head.tot_len += tail.tot_len，并检查 u16 溢出（E_OVERFLOW 时两条链均不变，B 仍归调用者）。</text>
+
+  <!-- ============ Panel B: split ============ -->
+  <rect x="20" y="320" width="1160" height="275" rx="8" class="panel"/>
+  <text x="40" y="344" class="h">② split(A, at=150)：切点落在 A2 内部 → 新描述符 T1 与 A2' 共享 blkY（ref=2）</text>
+  <text x="40" y="364" class="s">之前：A1(HEAD, len=100) → A2(len=200, off=64)，tot=300</text>
+
+  <rect x="60" y="380" width="180" height="54" class="head"/>
+  <text x="150" y="401" class="c">A1 · HEAD</text><text x="150" y="422" class="c mono">len=100  tot=150</text>
+  <rect x="300" y="380" width="180" height="54" class="desc"/>
+  <text x="390" y="401" class="c">A2'</text><text x="390" y="422" class="c mono">off=64  len=50</text>
+  <path d="M240,407 L298,407" class="ln" marker-end="url(#arr)"/>
+  <path d="M480,407 L510,407" class="ln" marker-end="url(#arr)"/><text x="523" y="411" class="c">∅</text>
+  <rect x="700" y="380" width="180" height="54" class="head"/>
+  <text x="790" y="401" class="c">T1 · HEAD（新，返回给调用者）</text><text x="790" y="422" class="c mono">off=114 len=150 tot=150</text>
+  <path d="M880,407 L910,407" class="ln" marker-end="url(#arr)"/><text x="923" y="411" class="c">∅</text>
+
+  <rect x="60" y="480" width="40" height="40" class="hr"/><rect x="100" y="480" width="110" height="40" class="pl"/><rect x="210" y="480" width="30" height="40" class="tr"/>
+  <text x="150" y="538" class="c s">blkX ref=1</text>
+  <path d="M150,434 L150,478" class="ln" marker-end="url(#arr)"/>
+
+  <rect x="300" y="480" width="75" height="40" class="hr"/>
+  <rect x="375" y="480" width="58.6" height="40" class="sh1"/>
+  <rect x="433.6" y="480" width="175.8" height="40" class="sh2"/>
+  <rect x="609.4" y="480" width="290.6" height="40" class="tr"/>
+  <text x="337.5" y="505" class="c s">hd 64</text>
+  <text x="404.3" y="505" class="c s">A2' 50</text>
+  <text x="521.5" y="505" class="c s">T1 150</text>
+  <text x="754.7" y="505" class="c s">tailroom 248</text>
+  <path d="M390,434 L404,478" class="ln" marker-end="url(#arr)"/>
+  <path d="M790,434 L525,478" class="ln" marker-end="url(#arr)"/>
+  <text x="600" y="538" class="c s">blkY ref=2（共享 → A2' 与 T1 都只读）</text>
+  <path d="M433.6,526 L433.6,546 M433.6,546 L900,546 M900,526 L900,546" stroke="#b33" fill="none" stroke-dasharray="4,3"/>
+  <text x="40" y="568" class="s warn">A2' 的 Tailroom（块内 114..512）覆盖了 T1 的数据：若允许 A2' 执行 put()，就会直接改写 T1 的内容 —— writable() 判据（ref==1）自动阻止。</text>
+  <text x="40" y="586" class="s">备选（COPYBREAK）：剩余部分小于阈值时，把尾部复制到新的小块，blkY 保持独占可写。</text>
+
+  <!-- ============ Panel C: clone & reclaim ============ -->
+  <rect x="20" y="615" width="1160" height="320" rx="8" class="panel"/>
+  <text x="40" y="639" class="h">③ clone 共享与引用计数回收（协议重传场景）</text>
+
+  <rect x="60" y="655" width="180" height="54" class="head"/>
+  <text x="150" y="676" class="c">P1 · HEAD（pkt）</text><text x="150" y="697" class="c mono">len=54  tot=1054</text>
+  <rect x="280" y="655" width="180" height="54" class="desc"/>
+  <text x="370" y="676" class="c">P2</text><text x="370" y="697" class="c mono">len=1000</text>
+  <path d="M240,682 L278,682" class="ln" marker-end="url(#arr)"/>
+  <path d="M460,682 L482,682" class="ln" marker-end="url(#arr)"/><text x="494" y="686" class="c">∅</text>
+
+  <rect x="60" y="745" width="30" height="36" class="hr"/><rect x="90" y="745" width="120" height="36" class="sh1"/><rect x="210" y="745" width="30" height="36" class="tr"/>
+  <rect x="280" y="745" width="20" height="36" class="hr"/><rect x="300" y="745" width="150" height="36" class="sh1"/><rect x="450" y="745" width="10" height="36" class="tr"/>
+  <text x="150" y="768" class="c s">blkH ref=2</text>
+  <text x="375" y="768" class="c s">blkP ref=2</text>
+  <text x="150" y="796" class="c s">blkH ∈ Pool0</text>
+  <text x="375" y="796" class="c s">blkP ∈ Pool2</text>
+
+  <rect x="60" y="820" width="180" height="54" class="head"/>
+  <text x="150" y="841" class="c">R1 · HEAD（rtx = clone）</text><text x="150" y="862" class="c mono">len=54  tot=1054</text>
+  <rect x="280" y="820" width="180" height="54" class="desc"/>
+  <text x="370" y="841" class="c">R2</text><text x="370" y="862" class="c mono">len=1000</text>
+  <path d="M240,847 L278,847" class="ln" marker-end="url(#arr)"/>
+  <path d="M460,847 L482,847" class="ln" marker-end="url(#arr)"/><text x="494" y="851" class="c">∅</text>
+
+  <path d="M150,709 L150,743" class="ln" marker-end="url(#arr)"/>
+  <path d="M370,709 L370,743" class="ln" marker-end="url(#arr)"/>
+  <path d="M150,820 L150,783" class="ln" marker-end="url(#arr)"/>
+  <path d="M370,820 L370,783" class="ln" marker-end="url(#arr)"/>
+
+  <!-- timeline table -->
+  <g>
+    <rect x="570" y="655" width="60" height="30" fill="#e3e3e3" stroke="#999"/><text x="600" y="675" class="c h">时刻</text>
+    <rect x="630" y="655" width="190" height="30" fill="#e3e3e3" stroke="#999"/><text x="725" y="675" class="c h">操作</text>
+    <rect x="820" y="655" width="60" height="30" fill="#e3e3e3" stroke="#999"/><text x="850" y="675" class="c h">refH</text>
+    <rect x="880" y="655" width="60" height="30" fill="#e3e3e3" stroke="#999"/><text x="910" y="675" class="c h">refP</text>
+    <rect x="940" y="655" width="220" height="30" fill="#e3e3e3" stroke="#999"/><text x="1050" y="675" class="c h">结果</text>
+
+    <rect x="570" y="685" width="60" height="44" fill="#fff" stroke="#999"/><text x="600" y="711" class="c">t0</text>
+    <rect x="630" y="685" width="190" height="44" fill="#fff" stroke="#999"/><text x="725" y="711" class="c s">alloc + 写数据 + push 头部</text>
+    <rect x="820" y="685" width="60" height="44" fill="#cdeccd" stroke="#999"/><text x="850" y="711" class="c">1</text>
+    <rect x="880" y="685" width="60" height="44" fill="#cdeccd" stroke="#999"/><text x="910" y="711" class="c">1</text>
+    <rect x="940" y="685" width="220" height="44" fill="#fff" stroke="#999"/><text x="1050" y="711" class="c s">pkt 独占，可写</text>
+
+    <rect x="570" y="729" width="60" height="44" fill="#fff" stroke="#999"/><text x="600" y="755" class="c">t1</text>
+    <rect x="630" y="729" width="190" height="44" fill="#fff" stroke="#999"/><text x="725" y="755" class="c s">rtx = clone(pkt)</text>
+    <rect x="820" y="729" width="60" height="44" fill="#ffd8a8" stroke="#999"/><text x="850" y="755" class="c">2</text>
+    <rect x="880" y="729" width="60" height="44" fill="#ffd8a8" stroke="#999"/><text x="910" y="755" class="c">2</text>
+    <rect x="940" y="729" width="220" height="44" fill="#fff" stroke="#999"/><text x="1050" y="748" class="c s">新建 R1、R2 两个描述符</text><text x="1050" y="764" class="c s">两个视图都只读</text>
+
+    <rect x="570" y="773" width="60" height="44" fill="#fff" stroke="#999"/><text x="600" y="799" class="c">t2</text>
+    <rect x="630" y="773" width="190" height="44" fill="#fff" stroke="#999"/><text x="725" y="792" class="c s">驱动 TX 完成</text><text x="725" y="808" class="c s">free(pkt)</text>
+    <rect x="820" y="773" width="60" height="44" fill="#cdeccd" stroke="#999"/><text x="850" y="799" class="c">1</text>
+    <rect x="880" y="773" width="60" height="44" fill="#cdeccd" stroke="#999"/><text x="910" y="799" class="c">1</text>
+    <rect x="940" y="773" width="220" height="44" fill="#fff" stroke="#999"/><text x="1050" y="792" class="c s">P1、P2 归还 desc_pool</text><text x="1050" y="808" class="c s">块不释放；rtx 重新变为可写</text>
+
+    <rect x="570" y="817" width="60" height="44" fill="#fff" stroke="#999"/><text x="600" y="843" class="c">t3</text>
+    <rect x="630" y="817" width="190" height="44" fill="#fff" stroke="#999"/><text x="725" y="836" class="c s">收到 ACK</text><text x="725" y="852" class="c s">free(rtx)</text>
+    <rect x="820" y="817" width="60" height="44" fill="#e9e9e9" stroke="#999"/><text x="850" y="843" class="c">0</text>
+    <rect x="880" y="817" width="60" height="44" fill="#e9e9e9" stroke="#999"/><text x="910" y="843" class="c">0</text>
+    <rect x="940" y="817" width="220" height="44" fill="#fff" stroke="#999"/><text x="1050" y="836" class="c s">blkH → Pool0 空闲链</text><text x="1050" y="852" class="c s">blkP → Pool2 空闲链</text>
+  </g>
+  <text x="40" y="905" class="s">回收路径：每段一次临界区 { ref--；若 ref==0 → 块索引压回所属池空闲链并置 FREE（O(1)） }，随后描述符 state=FREE 压回 desc_pool。外部块的回收见 M04。</text>
+  <text x="40" y="923" class="s">描述符本身没有引用计数：clone 的代价是"每段一个新描述符（16 B）"，换来每个持有者拥有独立且无锁的 off / len 视图。</text>
+</svg>

@@ -1,0 +1,16 @@
+sequenceDiagram
+    autonumber
+    participant P as 协议任务
+    participant MB as MiniBuf
+    participant D as 驱动
+    Note over P: pkt：H(头部段, blkH) → Y(payload, blkY)<br/>refH=1 refY=1
+    P->>MB: clone(pkt)
+    MB-->>P: rtx：H' → Y'，refH=2 refY=2（重传队列持有）
+    P->>D: 投递 pkt（所有权转移，O2）
+    Note over D: DMA 发送期间只读 blkH/blkY<br/>共享块天然不可写，无需额外加锁
+    D->>MB: free(pkt)（TX 完成）
+    Note over MB: refH=1 refY=1，块未释放
+    P->>MB: 超时重传：push(rtx, n)
+    MB-->>P: 若 refH==1 → 成功，直接写头部<br/>若仍共享 → E_SHARED，可改用 prepend
+    P->>MB: 收到 ACK：free(rtx)
+    Note over MB: refH=0 refY=0 → 两块归还各自的池

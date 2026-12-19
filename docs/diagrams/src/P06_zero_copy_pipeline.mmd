@@ -1,0 +1,21 @@
+sequenceDiagram
+    autonumber
+    participant ISR as 网卡 ISR
+    participant DRV as 驱动
+    participant PROTO as 协议任务
+    participant APP as 应用任务
+    participant MB as MiniBuf 资源层
+    Note over DRV,MB: 初始化：驱动按 PRIO_CRITICAL 从 DMA 池预分配 N 个块，dma_rx_post 交给接收环
+    ISR->>DRV: 接收完成（第 k 个描述符）
+    DRV->>MB: dma_rx_complete(buf, len)：invalidate Cache，清 DEV_OWNED
+    DRV->>MB: alloc(PRIO_CRITICAL) 补环
+    alt 补环成功
+        DRV->>PROTO: 队列发送 buf 指针（4 字节，所有权转移）
+    else 补环失败
+        DRV->>DRV: 丢弃本报文，复用旧块重新上环（环永不空）
+    end
+    PROTO->>MB: header_ptr / pull(以太网+IP+UDP 头)：只改 off，0 复制
+    PROTO->>APP: 队列发送 buf 指针
+    APP->>APP: 读取 Payload（独占）
+    APP->>MB: free(buf) → 块归还 DMA 池
+    Note over APP,MB: TX 方向：APP alloc(size, headroom=最大协议头) → 写数据 → 交协议 → push 各层头 → 驱动 dma_tx_map → 完成后 free

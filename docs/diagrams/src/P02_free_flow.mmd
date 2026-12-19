@@ -1,0 +1,24 @@
+flowchart TD
+    F0["mb_free(head)：永远消费"] --> F1{"state == OWNED<br/>且 HEAD？"}
+    F1 -- 否 --> FE["报错：二次释放 / 野指针 / 释放了非头段<br/>按检查等级 断言或计数后返回"]
+    F1 -- 是 --> L["seg = head"]
+    L --> L1["nxt = seg.next"]
+    L1 --> C1["临界区 ENTER（每段一次，保证关中断时间有界）"]
+    C1 --> C2["blk.ref--"]
+    C2 --> C3{"ref == 0 ?"}
+    C3 -- 否 --> C6
+    C3 -- 是 --> C4{"src 类型"}
+    C4 -- 池 --> C5["块索引压回空闲链，置 FREE"]
+    C4 -- 外部 --> X1{"free_fn 为空<br/>或 FREE_ISR_SAFE<br/>或在任务上下文？"}
+    X1 -- 否 --> X2["置 RECLAIM_PENDING<br/>挂入 reclaim 链<br/>设 svc_flags"]
+    X1 -- 是 --> X3["标记：出临界区后执行回调"]
+    C5 --> C6["描述符 state=FREE，压回描述符空闲链"]
+    X2 --> C6
+    X3 --> C6
+    C6 --> C7["临界区 EXIT"]
+    C7 --> X4{"有待执行的回调？"}
+    X4 -- 是 --> X5["free_fn(arg, base)<br/>之后归还 ext 控制对象"]
+    X4 -- 否 --> NX
+    X5 --> NX{"nxt != NULL ?"}
+    NX -- 是 --> L1x["seg = nxt"] --> L1
+    NX -- 否 --> END["完成；若有延迟回收项则通知服务上下文"]
