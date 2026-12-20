@@ -12,88 +12,80 @@
  * ============================================================================
  */
 
-mb_err_t mb_desc_pool_init(mb_desc_pool_t *dp, mb_desc_t *storage, uint16_t count)
-{
-    /*
-     * TODO [2.1] 初始化描述符池空闲链表
-     *
-     * 步骤提示：
-     * 1. 参数校验：dp、storage 不能为 NULL，且 count > 0。否则返回 MB_E_INVAL。
-     * 2. 遍历 i = 0 .. count - 1：
-     *      storage[i].next    = (i + 1u < count) ? &storage[i + 1u] : NULL;
-     *      storage[i].blk     = NULL;
-     *      storage[i].off     = 0u;
-     *      storage[i].len     = 0u;
-     *      storage[i].tot_len = 0u;
-     *      storage[i].flags   = 0u;
-     *      storage[i].state   = MB_STATE_FREE;
-     * 3. 初始化 dp：
-     *      dp->storage   = storage;
-     *      dp->free_head = &storage[0];
-     *      dp->total     = count;
-     *      dp->free_cnt  = count;
-     *      dp->min_free  = count;
-     * 4. 返回 MB_OK。
-     */
-    (void)dp;
-    (void)storage;
-    (void)count;
-    return MB_E_INVAL;
+mb_err_t mb_desc_pool_init(mb_desc_pool_t *dp, mb_desc_t *storage, uint16_t count) {
+    uint16_t i;
+    if ((dp == NULL) || (storage == NULL) || (count == 0u)) 
+        return MB_E_INVAL;
+
+    for (i = 0u; i < count; i++) {
+        storage[i].next    = ((uint32_t)i + 1u < (uint32_t)count) ? &storage[i + 1u] : NULL;    /* 链表上最后一个desc的next为NULL. */
+        storage[i].blk     = NULL;
+        storage[i].off     = 0u;
+        storage[i].len     = 0u;
+        storage[i].tot_len = 0u;
+        storage[i].flags   = 0u;
+        storage[i].state   = MB_STATE_FREE;
+    }
+
+    dp->storage   = storage;
+    dp->free_head = &storage[0];
+    dp->total     = count;
+    dp->free_cnt  = count;
+    dp->min_free  = count;
+
+    return MB_OK;
 }
 
-bool mb_desc_is_valid_ptr(const mb_desc_pool_t *dp, const mb_desc_t *d)
-{
-    /*
-     * TODO [2.2] 检查指针 d 是否是本描述符池中合法对齐的槽位地址
-     *
-     * 步骤提示：
-     * 1. 若 dp、dp->storage、d 任一为 NULL，返回 false。
-     * 2. 用 uintptr_t 计算区间：
-     *      base = (uintptr_t)dp->storage
-     *      end  = base + (size_t)dp->total * sizeof(mb_desc_t)
-     *      p    = (uintptr_t)d
-     * 3. 判断 p >= base && p < end && ((p - base) % sizeof(mb_desc_t)) == 0。
-     */
-    (void)dp;
-    (void)d;
-    return false;
+bool mb_desc_is_valid_ptr(const mb_desc_pool_t *dp, const mb_desc_t *d) {
+    uintptr_t base_addr;
+    uintptr_t end_addr;
+    uintptr_t p;
+    if ((dp == NULL) || (dp->storage == NULL) || (d == NULL)) 
+        return false;
+
+    base_addr = (uintptr_t)dp->storage;     /* 校验区间与结构体对齐，避免对野指针做指针比较触发未定义行为. */
+    end_addr  = base_addr + (size_t)dp->total * sizeof(mb_desc_t);
+    p         = (uintptr_t)d;
+    if ((p < base_addr) || (p >= end_addr)) 
+        return false;
+
+    return (((p - base_addr) % sizeof(mb_desc_t)) == 0u);
 }
 
-mb_desc_t *mb_desc_pool_pop(mb_desc_pool_t *dp)
-{
-    /*
-     * TODO [2.3] 弹出一个空闲描述符
-     *
-     * 步骤提示：
-     * 1. 若 dp == NULL 或 dp->free_head == NULL 或 dp->free_cnt == 0，返回 NULL。
-     * 2. 取出链头 d = dp->free_head：
-     *      dp->free_head = d->next;
-     *      dp->free_cnt--;
-     *      若 dp->free_cnt < dp->min_free，更新 dp->min_free = dp->free_cnt;
-     * 3. 设置 d->next = NULL; d->state = MB_STATE_OWNED; 并返回 d。
-     */
-    (void)dp;
-    return NULL;
+mb_desc_t *mb_desc_pool_pop(mb_desc_pool_t *dp) {
+    mb_desc_t *d;   
+    if ((dp == NULL) || (dp->free_head == NULL) || (dp->free_cnt == 0u)) 
+        return NULL;    /* 空池或指针无效，返回 */
+
+    /* O(1) 弹出侵入式空闲链头，并更新最低水位 */
+    d = dp->free_head;
+    dp->free_head = d->next;
+    dp->free_cnt--;
+    if (dp->free_cnt < dp->min_free) 
+        dp->min_free = dp->free_cnt;
+    d->next  = NULL;        /* 从空闲链取出，并更新状态到OWNED. */
+    d->state = MB_STATE_OWNED;
+
+    return d;
 }
 
-mb_err_t mb_desc_pool_push(mb_desc_pool_t *dp, mb_desc_t *d)
-{
-    /*
-     * TODO [2.4] 归还描述符到空闲链（带野指针与二次释放检测）
-     *
-     * 步骤提示：
-     * 1. 若 !mb_desc_is_valid_ptr(dp, d)，返回 MB_E_INVAL。
-     * 2. 若 d->state == MB_STATE_FREE，说明二次释放，返回 MB_E_STATE。
-     * 3. 清空字段：
-     *      d->blk = NULL; d->off = 0u; d->len = 0u; d->tot_len = 0u;
-     *      d->flags = 0u; d->state = MB_STATE_FREE;
-     * 4. LIFO 压回空闲链：
-     *      d->next = dp->free_head;
-     *      dp->free_head = d;
-     *      dp->free_cnt++;
-     * 5. 返回 MB_OK。
-     */
-    (void)dp;
-    (void)d;
-    return MB_E_INVAL;
+mb_err_t mb_desc_pool_push(mb_desc_pool_t *dp, mb_desc_t *d) {
+    if (!mb_desc_is_valid_ptr(dp, d))       /* 拦住野指针和未对齐指针 */
+        return MB_E_INVAL;  
+    if (d->state == MB_STATE_FREE)  /* 不允许重复释放 */
+        return MB_E_STATE;
+    if (dp->free_cnt >= dp->total)      /* 空闲数不应超过总数 */
+        return MB_E_STATE;
+
+    d->blk     = NULL;      /* 清空字段，防止残留旧 blk/len/flags 信息 */
+    d->off     = 0u;
+    d->len     = 0u;
+    d->tot_len = 0u;
+    d->flags   = 0u;
+    d->state   = MB_STATE_FREE;
+
+    d->next       = dp->free_head;      /* LIFO 头插回侵入式空闲栈 */
+    dp->free_head = d;
+    dp->free_cnt++;
+    return MB_OK;
 }

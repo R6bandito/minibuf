@@ -36,8 +36,6 @@ const mb_core_t *mb_core_get(void);
 uint8_t *mb_blk_base(const mb_blk_hdr_t *blk);
 uint16_t mb_blk_cap(const mb_blk_hdr_t *blk);
 
-/* --- 第 3 步练习：请在 src/mb_buf.c 中实现以下接口 --- */
-
 /* 写权限判定（无锁）：!(VIEW_RO) && ref==1 && !(RO | DEV_OWNED) */
 bool mb_is_writable(const mb_desc_t *seg);
 

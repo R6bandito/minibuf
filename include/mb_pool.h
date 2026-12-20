@@ -39,18 +39,11 @@ typedef struct mb_pool_rt {
     uint32_t alloc_cnt;      /* 累计分配成功计数 */
 } mb_pool_rt_t;
 
-/* --- 第 1 步练习：请在 src/mb_pool.c 中实现以下 6 个函数 --- */
-
 mb_err_t mb_pool_init(const mb_pool_cfg_t *cfg, mb_pool_rt_t *rt, uint16_t reserve);
 
-mb_err_t mb_pool_alloc_blk(const mb_pool_cfg_t *cfg,
-                           mb_pool_rt_t *rt,
-                           uint8_t alloc_flags,
-                           mb_blk_hdr_t **out_hdr);
+mb_err_t mb_pool_alloc_blk(const mb_pool_cfg_t *cfg, mb_pool_rt_t *rt, uint8_t alloc_flags, mb_blk_hdr_t **out_hdr);
 
-mb_err_t mb_pool_free_blk(const mb_pool_cfg_t *cfg,
-                          mb_pool_rt_t *rt,
-                          mb_blk_hdr_t *hdr);
+mb_err_t mb_pool_free_blk(const mb_pool_cfg_t *cfg, mb_pool_rt_t *rt, mb_blk_hdr_t *hdr);
 
 uint8_t *mb_pool_blk_base(const mb_pool_cfg_t *cfg, const mb_blk_hdr_t *hdr);
 

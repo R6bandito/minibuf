@@ -32,8 +32,6 @@ typedef struct mb_desc_pool {
     uint16_t   min_free;     /* 历史最低水位 */
 } mb_desc_pool_t;
 
-/* --- 第 2 步练习：请在 src/mb_desc.c 中实现以下 4 个函数 --- */
-
 mb_err_t mb_desc_pool_init(mb_desc_pool_t *dp, mb_desc_t *storage, uint16_t count);
 
 mb_desc_t *mb_desc_pool_pop(mb_desc_pool_t *dp);

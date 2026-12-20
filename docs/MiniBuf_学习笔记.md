@@ -93,9 +93,130 @@
 - **地址偏移先转 `size_t` 再相乘**：`cfg->base + (size_t)idx * (size_t)cfg->blk_size`，防止 16 位乘法溢出（如 `1536 * 64` 超过 `uint16_t` 上限）。
 - **反向查找拦下 `blk_size == 0`**：避免整除除零；`mb_pool_init` 也提前拦下 `count >= MB_FREE_END`，避免块数撞上 `0xFFFF` 链尾哨兵。
 
+### Q8：`mb_desc_t` 和 `mb_blk_hdr_t` 到底差在哪一层？`next` 串的是什么？
+- **一句话分工**：
+  - `mb_blk_hdr_t`（底层存储层 L1/L2）= **物理块账本**，管归哪个池、DMA/RO 属性、引用计数 `ref`、空闲索引。
+  - `mb_desc_t`（上层视图层 L2/L3）= **提货单 / 视图纸条**，管“看哪段字节（`off/len`）、后面还连着哪一段（`next`）、是不是头段/只读（`flags`）”。**传给协议栈、塞进队列的指针就是 `mb_desc_t *`。**
+- **为什么不能合并成一个结构体？** 同一个物理块被多方共享时，`ctrl[i]` 只有 **1 份**（`ref=2`），但上层可以有 **2 张各自独立的纸条**（例如抓包看 `off=0, len=134`，应用剥头后看 `off=34, len=100`），互不篡改且 0 拷贝。
+- **`mb_desc_t.next` 的两副面孔（类似 lwIP `pbuf->next`）**：
+  - **空闲时（`state == FREE`）**：侵入式空闲栈 `dp.free_head -> d[0] -> d[1] -> ... -> NULL`。
+  - **借出时（`state == OWNED`）**：单段包为 `NULL`；多段包串起**同一个包**的多张纸条（`tot_len` 仅头段有效，`flags` 仅头段置 `MB_DF_HEAD`）。
+  ```text
+    头段 d_A(HEAD, tot=1300)        尾段 d_B(非HEAD)
+    [off=0, len=300] ──next──► [off=0, len=1000] ──next──► NULL
+          │ blk                      │ blk
+          ▼                          ▼
+       ctrl[X]                    ctrl[Y]
+  ```
+  *注意：串“不同包”成包队列是扩展任务 `E05` 的 `nextpkt`，不是 `next`。*
+- **为什么 `mb_desc_pool` 用侵入式指针链，而 `mb_pool` 用带外索引链？** Payload 块可能在 DMA RAM，不能写链指针；描述符本身就在普通高速 SRAM，直接复用 `next` 指针实现空闲链，**0 额外开销**。
+- **对比记忆**：`desc->next` 串**纸条**（同包多段 / 空闲栈）；`hdr->ref_or_next` 串**账本槽索引**（仅空闲时用，借出后存 `ref`）。
+
+### Q9：侵入式链表和非侵入式链表差别在哪？
+- **核心区别**：`next` 指针是“长在业务对象肚子里”（侵入式），还是“额外套个节点外壳指着业务对象”（非侵入式）。
+  ```text
+  ✗ 非侵入式（需额外分配 node 外壳）：  [next | data*] ──► [对象 A]
+  ✓ 侵入式（对象自己就是链表节点）：    [...字段... | next] ──► [对象 B]
+  ```
+- **对比**：
+  - **额外分配**：非侵入式每次入链都要申请 `node` 壳，可能失败/“队列满”；侵入式 **0 额外分配**，只要对象存在就一定能入链，且少一次指针跳转、Cache 更友好。
+  - **代价**：侵入式要求对象结构自带指针字段，且**同一根 `next` 同一时刻只能挂在 1 条链上**。
+- **MiniBuf 里的三处选择**：
+  - `mb_desc_t` 空闲链 → **侵入式**（位于普通 SRAM，直接复用 `next`，0 额外开销）
+  - `mb_ext` 延迟回收链（后续）→ **侵入式**（ISR 释放外部块挂入 `reclaim_head`，永不“队列满丢回收”）
+  - Payload 数据块 → **带外控制表 `ctrl[]`**（故意不侵入 Payload，避免污染 DMA Cache 或释放后被误写踩爆空闲链）
+
+### Q10：`mb_check_writable` 为什么要查 4 层？为什么它能无锁判断？
+- 判定顺序与原因（零拷贝绝不能以踩内存为代价）：
+  1. `seg == NULL || seg->blk == NULL` → `MB_E_INVAL`
+  2. `MB_BF_DEV_OWNED` → `MB_E_BUSY`（DMA 正在写 RAM，CPU 写会乱码）
+  3. `MB_DF_VIEW_RO | MB_BF_RO` → `MB_E_RO`（视图只读授权 / 底层 Flash 常量写会 HardFault）
+  4. `ref_or_next != 1` → `MB_E_SHARED`（块被多方共享，`clone`/`split` 下扩张或修改会覆盖别人数据）
+- **为什么无需加锁？** 看到 `ref == 1` 就说明全系统只有你手里这一份引用，别人没法拿你的引用去 `clone` 把 `ref` 变大；并发减少只会让 `ref` 变小，不会破坏你的独占性。
+- *顺记 `mb_buf.c` 第 1 刀要点*：`mb_alloc` 在临界区内先确认有纸条再借块，出临界区再填字段；`mb_free` 按段独立进出临界区，链再长也不拉长单次关中断时间。
+
+### Q11：`desc->flags` 和 `blk->bflags` 有啥区别？为什么不合并？
+- **比喻**：`blk->bflags` = **房子的物理属性**（所有引用者共享一份）；`desc->flags` = **某份租房合同的条款**（一人一份，互不影响）。
+- `blk->bflags` 放物理块属性：`FREE` / `RO`（如 Flash）/ `DMA` / `CACHED` / `DEV_OWNED` / `EXT`。
+- `desc->flags` 放视图级属性：`HEAD`（是不是本包的头段，`tot_len` 仅头段有效）/ `VIEW_RO`（只约束当前纸条只读，不把整块 RAM 永久变只读）/ `DEV`（本纸条已交硬件发送）。
+
+### Q12：`MB_DF_DEV`（纸条）和 `MB_BF_DEV_OWNED`（物理块）怎么区分？
+| 标志 | 场景 | 挂在哪 | 原因 |
+|---|---|---|---|
+| `MB_DF_DEV` | **TX 发包**（`dma_tx_map`） | 纸条 `desc->flags`（配 `state=DEV`） | 硬件**只读**不改字节！不影响别人继续读共享副本；受管制的只是“这张正在发送的纸条”，在发完 `dma_tx_unmap` 前不准被误释放或挪动视图。 |
+| `MB_BF_DEV_OWNED` | **RX 收包**（`dma_rx_post`） | 物理块 `blk->bflags` | 硬件**正在写**新数据，整个物理块处于施工中，CPU 侧谁都不准读也不准写，直到 `dma_rx_complete` 解除。 |
+
+### Q13：`headroom` / `tailroom` 是什么？为什么要先转 `uint32_t` 相加？
+- **`headroom`**：业界通用术语（Linux `sk_buff` / DPDK / Zephyr），指**在 Payload 前面预留的空白跑道**（长度等于 `off`），让协议栈逐层 `mb_push` 写协议头时不用搬移 Payload。
+  ```text
+  |<───────────── 块总容量 blk_size (例: 64 B) ──────────────>|
+  ┌────────────────────────┬─────────────────┬───────────────┐
+  │        Headroom        │     Payload     │   Tailroom    │
+  │      (= off = 42 B)    │  (= len = 14 B) │  (剩余 8 B)    │
+  └────────────────────────┴─────────────────┴───────────────┘
+                           ▲                 ▲
+                      mb_data(pkt)     mb_data + len
+  UDP push(8): off 42→34 | IP push(20): off 34→14 | Eth push(14): off 14→0 (0 拷贝!)
+  ```
+- **常用协议头预留宏**（已放 `include/mb_types.h`）：
+  - 原子宏：`MB_HDR_ETH(14)` / `MB_HDR_VLAN(4)` / `MB_HDR_IPV4(20)` / `MB_HDR_IPV6(40)` / `MB_HDR_UDP(8)` / `MB_HDR_TCP_NO_OPT(20)`
+  - 组合宏：`MB_HEADROOM_ETH_IPV4_UDP(42)` / `MB_HEADROOM_ETH_IPV4_TCP_NO_OPT(54)` / `MB_HEADROOM_ETH_IPV6_UDP(62)` / `MB_HEADROOM_ETH_IPV6_TCP_NO_OPT(74)`
+- **防回绕与上限**：`uint16_t` 上限是 **`65535 B ≈ 64 KB`**。计算 `need = (uint32_t)size + (uint32_t)headroom` 必须先转 `uint32_t`，否则如 `60000 + 10000` 会回绕成 `4464`，误选小块导致越界踩内存。
+
+### Q14：`g_core` 是干嘛的？
+- `mb_buf.c` 里的 `static` 全局私有变量，相当于整个 MiniBuf 的 **“总控台 / 中央调度室”**（外部只能经 `mb_core_get()` 只读访问）。
+- `mb_init()` 一次性把所有池、纸条池和错误钩子登记进 `g_core`，之后上层调用 `mb_alloc / mb_free` 不必再手动传一堆池参数：
+  ```text
+                      ┌──────────── mb_core_t g_core (总控台) ────────────┐
+   mb_init(&cfg) ────►│ initialized = true                                │
+                      │ on_error / err_cnt / last_err   (全局诊断与钩子)  │
+                      │ npools = 2                                        │
+                      │ desc_pool ──────────────────────► [纸条池 storage]│
+                      │ pools    ──► [cfg0, cfg1] (Flash 只读配置数组)    │
+                      │ pool_rts ──► [rt0,  rt1 ] (RAM 各池 Dashboard)    │
+                      └───────────────────────────────────────────────────┘
+                                        ▲               ▲
+                      mb_alloc 升序扫描选池             mb_free 按 blk->src_id 找回原池
+  ```
+- 里程碑 3 还会往 `g_core` 里追加 `ext_pool`（外部内存控制池）和 `reclaim_head`（侵入式延迟回收链头）。
+
+### Q15：要 32 KB 但最大池只有 8 KB 怎么办？
+- 里程碑 1 的 `mb_alloc` 只做**单段分配**，超过单块最大规格会返回 `MB_E_NOMEM`。
+- **里程碑 2（链操作 `T05`）**会补上 `MB_ALLOC_ALLOW_CHAIN`（链式分配）：把大请求拆成多块用 `next` 串起来：
+  ```text
+  [头段 d0: HEAD, tot=32768]          [续段 d1]       [续段 d2]       [续段 d3]       [尾段 d4*]
+  off=headroom(42), len=8192-42 ─next─►off=0,len=8192─►off=0,len=8192─►off=0,len=8192─►off=0,len=42─►NULL
+  ```
+- **铁律**：全成功才提交，缺一段就立刻全部回滚并返回 `MB_E_NOMEM`，**绝不返回半条残链**。
+- 现有结构已埋好伏笔：`desc->next`、`MB_DF_HEAD`、`tot_len`，以及 `mb_free()` 的逐段 `while` 循环无需重写就能回收多段链。
+
+### Q16：`mb_init` 为什么强制 `cfg->pools[i].src_id == i` 且按 `blk_size` 升序？
+- **`src_id == i`**：`mb_blk_hdr_t` 只有 4 B，存不下池指针，只能存 1 B 的 `src_id`。后面 `mb_blk_base / mb_blk_cap / mb_free` 直接拿 `blk->src_id` 当 **`g_core.pools[]` / `g_core.pool_rts[]` 的数组下标** O(1) 定位；开机强校验防止错位把 A 池的块还进 B 池或越界踩内存。
+  - *（`0xFE` / `0xFF` 两个特殊值预留给后续的堆和外部内存 Source，不与池下标冲突。）*
+- **按 `blk_size` 升序**：`mb_alloc` 从 `i = 0` 往后扫，**第一个装得下的池就是最省内存的池**。
+- `cfg->pool_reserves` 允许传 `NULL`，默认所有池保留水位为 `0`。
+
+### Q17：`mb_headroom()` / `mb_tailroom()` 为什么不可写时必须返回 `0`？
+- **语义分工**：`seg->off` 是**物理偏移**（纯粹位置数字，只读查询绝不改它）；`mb_headroom(seg)` 回答的是**“我此刻最多能安全往前 `push` 几个字节？”**
+- **反例（`split` 共享块）**：`Block Y`（`ref=2`）被切成 `A[0..100)` 与 `B[100..200)`。此时 `B->off == 100`，但前面 100 B **全是 `A` 的数据**，绝不是空白跑道！若直接返回 `100`，调用方往前写协议头就会覆写 `A`。
+- **与 Linux `skb_headroom()` 同款用法**：调用方无需再多判 `mb_is_writable()`：
+  ```c
+  if (mb_headroom(pkt) >= 14) { mb_push(pkt, 14, &hptr); }  // 原地零拷贝加头
+  else                        { mb_prepend(pkt, 14); }      // 另挂新头段，不碰共享块
+  ```
+- `mb_tailroom(seg)` 同理（问“此刻最多能安全往后 `put` 几个字节”）。
+
 ---
 
 ## 5. 里程碑 1 进度清单
+
+### 三文件分工速览
+
+| 模块 | 角色比喻 | 干什么 | 不管什么 |
+|---|---|---|---|
+| `src/mb_pool.c` | 单个货仓管理员 | 管**货箱 + 账本**：建账/借还 1 块（3 个）+ 索引与地址互转（3 个） | 不懂 `Headroom`、不懂链表包 |
+| `src/mb_desc.c` | 纸条池管理员 | 管**纸条** `mb_desc_t`：初始化、指针校验、弹出/归还 | 不懂数据块内容与大小 |
+| `src/mb_buf.c` | 对外总管 | 把**货仓池 + 纸条池**撮合起来，提供 `alloc/free/push/pull/put/trim` | 不暴露底层空闲链细节 |
 
 ### Step 1：`src/mb_pool.c`（带外固定块池）✅ `74 passed, 0 failed`
 - [x] **1.1** `mb_pool_init`（参数校验、映射静态属性、串空闲链 `0→1→…→0xFFFF`、初始化 `rt`）
@@ -105,11 +226,13 @@
 - [x] **1.5** `mb_pool_blk_base`（控制头指针 → Payload 起始地址）
 - [x] **1.6** `mb_pool_hdr_from_addr`（带偏移地址 → 控制头指针）
 
-### Step 2：`src/mb_desc.c`（描述符池）
-- [ ] **2.1–2.4** `init / is_valid_ptr / pop / push`
+### Step 2：`src/mb_desc.c`（描述符池）✅ `43 passed, 0 failed`
+- [x] **2.1–2.4** `init / is_valid_ptr / pop / push`（侵入式指针空闲链、`uintptr_t` 区间与对齐校验、`state` 二次释放检测）
 
-### Step 3：`src/mb_buf.c`（核心视图 API）
-- [ ] **3.1–3.13** `is_writable / alloc / free / data / len / tot_len / headroom / tailroom / push / pull / put / trim / reserve`
+### Step 3：`src/mb_buf.c`（核心视图 API）✅ `82 passed, 0 failed`（M1 合计 `199 passed, 0 failed`）
+- [x] **第 1 刀（3.1–3.3）** `mb_check_writable / mb_is_writable / mb_alloc / mb_free`
+- [x] **第 2 刀（3.4–3.8）** `mb_data / mb_len / mb_tot_len / mb_headroom / mb_tailroom`
+- [x] **第 3 刀（3.9–3.13）** `mb_push / mb_pull / mb_put / mb_trim / mb_reserve`
 
 ---
 

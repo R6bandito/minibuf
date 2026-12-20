@@ -60,4 +60,18 @@ typedef enum {
 #define MB_STATE_QUEUED ((uint8_t)0xC3u)
 #define MB_STATE_DEV    ((uint8_t)0x96u)
 
+/* 基础协议头长度（字节） */
+#define MB_HDR_ETH          (14u)  /* 以太网头（不含 VLAN） */
+#define MB_HDR_VLAN         (4u)   /* 802.1Q VLAN 标签 */
+#define MB_HDR_IPV4         (20u)  /* IPv4 基本头（无选项） */
+#define MB_HDR_IPV6         (40u)  /* IPv6 基本头 */
+#define MB_HDR_UDP          (8u)   /* UDP 头 */
+#define MB_HDR_TCP_NO_OPT   (20u)  /* TCP 基本头（无选项） */
+
+/* 常用 Headroom 组合预留 */
+#define MB_HEADROOM_ETH_IPV4_UDP        (MB_HDR_ETH + MB_HDR_IPV4 + MB_HDR_UDP)        /* 42 B */
+#define MB_HEADROOM_ETH_IPV4_TCP_NO_OPT (MB_HDR_ETH + MB_HDR_IPV4 + MB_HDR_TCP_NO_OPT) /* 54 B */
+#define MB_HEADROOM_ETH_IPV6_UDP        (MB_HDR_ETH + MB_HDR_IPV6 + MB_HDR_UDP)        /* 62 B */
+#define MB_HEADROOM_ETH_IPV6_TCP_NO_OPT (MB_HDR_ETH + MB_HDR_IPV6 + MB_HDR_TCP_NO_OPT) /* 74 B */
+
 #endif /* MB_TYPES_H */

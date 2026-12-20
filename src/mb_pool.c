@@ -30,39 +30,25 @@ static uint8_t pool_attr_to_bflags(uint8_t attr) {
 mb_err_t mb_pool_init(const mb_pool_cfg_t *cfg, mb_pool_rt_t *rt, uint16_t reserve) {
     uint8_t static_bf;
     uint16_t i;
-
-    /* 参数合法性校验：防止空指针、0 尺寸、块数撞上哨兵值 MB_FREE_END、保留水位越界 */
-    if ((cfg == NULL) ||
-        (rt == NULL) ||
-        (cfg->base == NULL) ||
-        (cfg->ctrl == NULL) ||
-        (cfg->blk_size == 0u) ||
-        (cfg->count == 0u) ||
-        (cfg->count >= MB_FREE_END) ||
-        (reserve > cfg->count)) {
+    if ((cfg == NULL) || (rt == NULL) || (cfg->base == NULL) || (cfg->ctrl == NULL) || (cfg->blk_size == 0u) ||
+            (cfg->count == 0u) || (cfg->count >= MB_FREE_END) || (reserve > cfg->count)) 
         return MB_E_INVAL;
-    }
 
-    /* 计算整池共享的静态属性位（DMA / CACHED），后续 alloc/free 必须保留这些位 */
-    static_bf = pool_attr_to_bflags(cfg->attr);
+    static_bf = pool_attr_to_bflags(cfg->attr);     /* 设置池子的属性标志(持久化) */
 
-    /* 在带外控制表里建立索引空闲链：0 -> 1 -> ... -> (count - 1) -> MB_FREE_END */
-    for (i = 0u; i < cfg->count; i++) {
+    for (i = 0u; i < cfg->count; i++) {             /* 在带外控制表里建立索引空闲链. */
         cfg->ctrl[i].ref_or_next = ((uint32_t)i + 1u < (uint32_t)cfg->count)
-                                       ? (uint16_t)(i + 1u)
-                                       : MB_FREE_END;
+                                        ? (uint16_t)(i + 1u) : MB_FREE_END;
         cfg->ctrl[i].src_id      = cfg->src_id;
         cfg->ctrl[i].bflags      = (uint8_t)(MB_BF_FREE | static_bf);
     }
 
-    /* 初始化池运行时状态（注意：没有动 base 指向的 Payload 区一个字节） */
-    rt->free_head = 0u;
+    rt->free_head = 0u;         /* 初始化池运行时状态. */
     rt->free_cnt  = cfg->count;
     rt->min_free  = cfg->count;
     rt->reserve   = reserve;
     rt->fail_cnt  = 0u;
     rt->alloc_cnt = 0u;
-
     return MB_OK;
 }
 
@@ -149,46 +135,28 @@ uint16_t mb_pool_blk_index(const mb_pool_cfg_t *cfg, const mb_blk_hdr_t *hdr) {
     return (uint16_t)(offset / sizeof(mb_blk_hdr_t));
 }
 
-uint8_t *mb_pool_blk_base(const mb_pool_cfg_t *cfg, const mb_blk_hdr_t *hdr)
-{
+uint8_t *mb_pool_blk_base(const mb_pool_cfg_t *cfg, const mb_blk_hdr_t *hdr) {
     uint16_t idx;
-
-    /* 1. 借用 1.4 拿到合法索引，顺带完成空指针、范围与对齐校验 */
-    idx = mb_pool_blk_index(cfg, hdr);
-    if ((idx == MB_FREE_END) || (cfg->base == NULL)) {
+    idx = mb_pool_blk_index(cfg, hdr);          /* 获取该块内存在池中的索引. */
+    if ((idx == MB_FREE_END) || (cfg->base == NULL)) 
         return NULL;
-    }
-
-    /* 2. 先转 size_t 再乘，避免 uint16_t 溢出（如 blk_size=1536, idx=64） */
     return cfg->base + (size_t)idx * (size_t)cfg->blk_size;
 }
 
-mb_blk_hdr_t *mb_pool_hdr_from_addr(const mb_pool_cfg_t *cfg, const void *addr)
-{
+mb_blk_hdr_t *mb_pool_hdr_from_addr(const mb_pool_cfg_t *cfg, const void *addr) {
     uintptr_t base_addr;
     uintptr_t p;
     size_t total_bytes;
     size_t idx;
-
-    /* 1. 参数校验：blk_size == 0 时也拦下，防止后续除零 */
-    if ((cfg == NULL) ||
-        (cfg->base == NULL) ||
-        (cfg->ctrl == NULL) ||
-        (cfg->blk_size == 0u) ||
-        (addr == NULL)) {
+    if ((cfg == NULL) || (cfg->base == NULL) || (cfg->ctrl == NULL) ||
+            (cfg->blk_size == 0u) || (addr == NULL)) 
         return NULL;
-    }
-
-    /* 2. 用 uintptr_t 判断 addr 是否落在本池 Payload 区间 [base, base + total_bytes) 内 */
     base_addr   = (uintptr_t)cfg->base;
     p           = (uintptr_t)addr;
     total_bytes = (size_t)cfg->count * (size_t)cfg->blk_size;
-
-    if ((p < base_addr) || ((p - base_addr) >= total_bytes)) {
+    if ((p < base_addr) || ((p - base_addr) >= total_bytes)) 
         return NULL;
-    }
 
-    /* 3. 定长块整除会自动舍弃块内偏移（如 +17），精准命中所属控制头 */
     idx = (size_t)((p - base_addr) / (uintptr_t)cfg->blk_size);
     return &cfg->ctrl[idx];
 }
