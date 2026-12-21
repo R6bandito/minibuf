@@ -14,7 +14,8 @@ $CoreSrc = @(
     (Join-Path $Root "src/mb_pool.c"),
     (Join-Path $Root "src/mb_desc.c"),
     (Join-Path $Root "src/mb_buf.c"),
-    (Join-Path $Root "src/mb_chain.c")
+    (Join-Path $Root "src/mb_chain.c"),
+    (Join-Path $Root "src/mb_share.c")
 )
 $IncFlag = "-I$(Join-Path $Root 'include')"
 
@@ -38,12 +39,17 @@ function Invoke-BuildAndRun([string]$Name, [string]$TestFile, [string]$Arg = "")
 if ($Step -in @("1", "2", "3")) {
     $rc = Invoke-BuildAndRun "test_m1" "tests/test_m1.c" $Step
     exit $rc
-} elseif ($Step -in @("chain", "4", "m2")) {
+} elseif ($Step -in @("chain", "4")) {
     $rc = Invoke-BuildAndRun "test_m2_chain" "tests/test_m2_chain.c"
+    exit $rc
+} elseif ($Step -in @("share", "5")) {
+    $rc = Invoke-BuildAndRun "test_m2_share" "tests/test_m2_share.c"
     exit $rc
 } else {
     $rc1 = Invoke-BuildAndRun "test_m1" "tests/test_m1.c"
     $rc2 = Invoke-BuildAndRun "test_m2_chain" "tests/test_m2_chain.c"
+    $rc3 = Invoke-BuildAndRun "test_m2_share" "tests/test_m2_share.c"
     if ($rc1 -ne 0) { exit $rc1 }
-    exit $rc2
+    if ($rc2 -ne 0) { exit $rc2 }
+    exit $rc3
 }
