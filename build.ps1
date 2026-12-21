@@ -10,26 +10,40 @@ if (-not (Test-Path -LiteralPath $BuildDir)) {
     New-Item -ItemType Directory -Path $BuildDir | Out-Null
 }
 
-$OutExe = Join-Path $BuildDir "test_m1.exe"
+$CoreSrc = @(
+    (Join-Path $Root "src/mb_pool.c"),
+    (Join-Path $Root "src/mb_desc.c"),
+    (Join-Path $Root "src/mb_buf.c"),
+    (Join-Path $Root "src/mb_chain.c")
+)
+$IncFlag = "-I$(Join-Path $Root 'include')"
 
-Write-Host "[BUILD] Compiling MiniBuf Milestone 1..."
-& gcc -std=c99 -Wall -Wextra -g `
-    "-I$(Join-Path $Root 'include')" `
-    (Join-Path $Root "src/mb_pool.c") `
-    (Join-Path $Root "src/mb_desc.c") `
-    (Join-Path $Root "src/mb_buf.c") `
-    (Join-Path $Root "tests/test_m1.c") `
-    -o $OutExe
-
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "[BUILD] Failed with exit code $LASTEXITCODE" -ForegroundColor Red
-    exit $LASTEXITCODE
+function Invoke-BuildAndRun([string]$Name, [string]$TestFile, [string]$Arg = "") {
+    $OutExe = Join-Path $BuildDir "$Name.exe"
+    Write-Host "[BUILD] Compiling $Name..."
+    & gcc -std=c99 -Wall -Wextra -g $IncFlag @CoreSrc (Join-Path $Root $TestFile) -o $OutExe
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[BUILD] $Name failed with exit code $LASTEXITCODE" -ForegroundColor Red
+        exit $LASTEXITCODE
+    }
+    Write-Host "[RUN] Executing $Name.exe $Arg"
+    if ($Arg -ne "") {
+        & $OutExe $Arg | Out-Host
+    } else {
+        & $OutExe | Out-Host
+    }
+    return $LASTEXITCODE
 }
 
-Write-Host "[RUN] Executing test_m1.exe $Step"
-if ($Step -ne "") {
-    & $OutExe $Step
+if ($Step -in @("1", "2", "3")) {
+    $rc = Invoke-BuildAndRun "test_m1" "tests/test_m1.c" $Step
+    exit $rc
+} elseif ($Step -in @("chain", "4", "m2")) {
+    $rc = Invoke-BuildAndRun "test_m2_chain" "tests/test_m2_chain.c"
+    exit $rc
 } else {
-    & $OutExe
+    $rc1 = Invoke-BuildAndRun "test_m1" "tests/test_m1.c"
+    $rc2 = Invoke-BuildAndRun "test_m2_chain" "tests/test_m2_chain.c"
+    if ($rc1 -ne 0) { exit $rc1 }
+    exit $rc2
 }
-exit $LASTEXITCODE

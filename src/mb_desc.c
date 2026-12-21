@@ -1,15 +1,26 @@
 #include "mb_desc.h"
 
 /*
- * ============================================================================
- * 第 2 步练习：描述符池 (mb_desc.c)
- * 对应架构文档：3.5、4.2 节
+ * @file    mb_desc.c
+ * @brief   Buffer descriptor pool manager (spec sections 3.5, 4.2).
  *
- * 核心思路：
- *   - 描述符位于普通高速 SRAM，空闲时直接复用 next 字段串成侵入式单链表。
- *   - 用 state = MB_STATE_FREE (0x00) / MB_STATE_OWNED (0x5A) 标识状态，
- *     配合地址范围与对齐检查，能低成本拦截二次释放和野指针。
- * ============================================================================
+ * Purpose:
+ *   Manages a static pool of exclusively owned buffer descriptors (view objects).
+ *   Descriptors describe a slice (blk, off, len) and chain link (next) over backing
+ *   blocks, enabling zero-copy sharing with independent per-view offsets.
+ *
+ * Provided API:
+ *   - mb_desc_pool_init()    Link storage[0..count-1] into an intrusive LIFO free list.
+ *   - mb_desc_is_valid_ptr() Check address range and struct alignment via uintptr_t.
+ *   - mb_desc_pool_pop()     O(1) LIFO pop, update min_free, mark state = MB_STATE_OWNED.
+ *   - mb_desc_pool_push()    Validate pointer, reject double-free, clear fields, LIFO push.
+ *
+ * Key invariants & design notes:
+ *   - Descriptors reside in fast SRAM and safely reuse next for the free list
+ *     (zero extra node overhead; cannot run out of list wrapper nodes).
+ *   - Descriptors are never ref-counted; reference counting lives on mb_blk_hdr_t.
+ *   - Non-contiguous state magic values (FREE=0x00, OWNED=0x5A, QUEUED=0xC3, DEV=0x96)
+ *     help catch double-free, wild pointers, and memory corruption.
  */
 
 mb_err_t mb_desc_pool_init(mb_desc_pool_t *dp, mb_desc_t *storage, uint16_t count) {
@@ -18,7 +29,7 @@ mb_err_t mb_desc_pool_init(mb_desc_pool_t *dp, mb_desc_t *storage, uint16_t coun
         return MB_E_INVAL;
 
     for (i = 0u; i < count; i++) {
-        storage[i].next    = ((uint32_t)i + 1u < (uint32_t)count) ? &storage[i + 1u] : NULL;    /* 链表上最后一个desc的next为NULL. */
+        storage[i].next    = ((uint32_t)i + 1u < (uint32_t)count) ? &storage[i + 1u] : NULL;    /* Last descriptor terminates with NULL */
         storage[i].blk     = NULL;
         storage[i].off     = 0u;
         storage[i].len     = 0u;
@@ -43,7 +54,7 @@ bool mb_desc_is_valid_ptr(const mb_desc_pool_t *dp, const mb_desc_t *d) {
     if ((dp == NULL) || (dp->storage == NULL) || (d == NULL)) 
         return false;
 
-    base_addr = (uintptr_t)dp->storage;     /* 校验区间与结构体对齐，避免对野指针做指针比较触发未定义行为. */
+    base_addr = (uintptr_t)dp->storage;     /* Use uintptr_t to avoid UB on wild pointer comparisons */
     end_addr  = base_addr + (size_t)dp->total * sizeof(mb_desc_t);
     p         = (uintptr_t)d;
     if ((p < base_addr) || (p >= end_addr)) 
@@ -53,38 +64,38 @@ bool mb_desc_is_valid_ptr(const mb_desc_pool_t *dp, const mb_desc_t *d) {
 }
 
 mb_desc_t *mb_desc_pool_pop(mb_desc_pool_t *dp) {
-    mb_desc_t *d;   
+    mb_desc_t *d;
     if ((dp == NULL) || (dp->free_head == NULL) || (dp->free_cnt == 0u)) 
-        return NULL;    /* 空池或指针无效，返回 */
+        return NULL;    /* Empty pool or invalid pointer */
 
-    /* O(1) 弹出侵入式空闲链头，并更新最低水位 */
+    /* O(1) pop from intrusive free list head and update minimum free watermark */
     d = dp->free_head;
     dp->free_head = d->next;
     dp->free_cnt--;
     if (dp->free_cnt < dp->min_free) 
         dp->min_free = dp->free_cnt;
-    d->next  = NULL;        /* 从空闲链取出，并更新状态到OWNED. */
+    d->next  = NULL;        /* Detach from free list and mark as OWNED */
     d->state = MB_STATE_OWNED;
 
     return d;
 }
 
 mb_err_t mb_desc_pool_push(mb_desc_pool_t *dp, mb_desc_t *d) {
-    if (!mb_desc_is_valid_ptr(dp, d))       /* 拦住野指针和未对齐指针 */
-        return MB_E_INVAL;  
-    if (d->state == MB_STATE_FREE)  /* 不允许重复释放 */
+    if (!mb_desc_is_valid_ptr(dp, d))       /* Reject wild or misaligned pointers */
+        return MB_E_INVAL;
+    if (d->state == MB_STATE_FREE)          /* Reject double-free */
         return MB_E_STATE;
-    if (dp->free_cnt >= dp->total)      /* 空闲数不应超过总数 */
+    if (dp->free_cnt >= dp->total)          /* Free count must never exceed total */
         return MB_E_STATE;
 
-    d->blk     = NULL;      /* 清空字段，防止残留旧 blk/len/flags 信息 */
+    d->blk     = NULL;      /* Clear stale fields before returning to free list */
     d->off     = 0u;
     d->len     = 0u;
     d->tot_len = 0u;
     d->flags   = 0u;
     d->state   = MB_STATE_FREE;
 
-    d->next       = dp->free_head;      /* LIFO 头插回侵入式空闲栈 */
+    d->next       = dp->free_head;      /* LIFO push onto intrusive free list */
     dp->free_head = d;
     dp->free_cnt++;
     return MB_OK;

@@ -4,9 +4,9 @@
 #include "mb_types.h"
 
 /*
- * 端口抽象层（L0）
- * 里程碑 1 在 PC 单线程环境下使用空临界区桩函数；
- * 里程碑 3 再替换为 pthread mutex / 目标 MCU 的 PRIMASK / BASEPRI。
+ * Platform port abstraction layer (L0).
+ * Milestone 1 uses no-op single-threaded critical section stubs on host PC;
+ * Milestone 3 replaces them with pthread mutexes or MCU PRIMASK/BASEPRI.
  */
 
 typedef uint32_t mb_crit_state_t;
@@ -15,7 +15,7 @@ typedef uint32_t mb_crit_state_t;
 #define MB_CRIT_EXIT(state)  do { (void)(state); } while (0)
 #define MB_IN_ISR()          (0)
 
-/* 统一错误钩子类型（对应架构文档 5.9 节） */
+/* Unified error hook callback type (spec section 5.9) */
 typedef void (*mb_error_hook_t)(mb_err_t code, const void *obj, const char *site);
 
 #endif /* MB_PORT_H */

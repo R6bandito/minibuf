@@ -3,22 +3,36 @@
 #include <string.h>
 
 /*
- * ============================================================================
- * 第 3 步练习：缓冲区核心视图层 (mb_buf.c)
- * 对应架构文档：3.7、4.3、4.6、5.1、5.3、5.4 节
+ * @file    mb_buf.c
+ * @brief   Core buffer view layer and global coordinator (spec sections 3.7, 4.3, 4.6, 5.1, 5.3, 5.4).
  *
- * 本文件中已为你搭好：
- *   - 全局核心对象 g_core
- *   - mb_report_err() 统一错误上报辅助函数
- *   - mb_init()、mb_core_get()、mb_blk_base()、mb_blk_cap()
+ * Purpose:
+ *   Owns the private global MiniBuf singleton (g_core) coordinating all fixed-size
+ *   block pools and the descriptor pool. Provides class-selecting allocation, safe
+ *   per-segment freeing, view queries, offset manipulation, and shared-descriptor duplication.
  *
- * 请完成下方标记 TODO [3.x] 的核心 API。
- * ============================================================================
+ * Provided API:
+ *   - Core setup:  mb_init(), mb_core_get(), mb_blk_base(), mb_blk_cap()
+ *   - Lifecycle:   mb_alloc(), mb_free(), mb_is_writable()
+ *   - View query:  mb_data(), mb_len(), mb_tot_len(), mb_headroom(), mb_tailroom()
+ *   - View ops:    mb_push(), mb_pull(), mb_put(), mb_trim(), mb_reserve()
+ *   - Shared util: mb_seg_dup_raw() (reused by mb_split / mb_clone / mb_slice)
+ *
+ * Key invariants & design notes:
+ *   - Pool configs must be sorted by ascending blk_size with pools[i].src_id == i,
+ *     allowing O(1) pool lookup directly via blk->src_id.
+ *   - Write permission check is lock-free: !(VIEW_RO) && ref==1 && !(RO | DEV_OWNED).
+ *   - Expanding ops (push/put/reserve) require writable; shrinking ops (pull/trim)
+ *     are safe even on shared/read-only views.
+ *   - headroom()/tailroom() return 0 on non-writable views to prevent unsafe expansion.
+ *   - mb_alloc() reserves descriptor + block atomically in one short critical section
+ *     and initializes fields outside it; mb_free() enters one critical section per segment.
+ *   - Size + headroom checks widen to uint32_t to prevent uint16_t wraparound overflow.
  */
 
 static mb_core_t g_core;
 
-/* 统一错误上报（记录错误次数和最近错误码，并回调用户钩子） */
+/* Report an error, update diagnostics, and invoke the registered error hook */
 static void mb_report_err(mb_err_t code, const void *obj, const char *site) {
     g_core.err_cnt++;
     g_core.last_err = code;
@@ -26,7 +40,7 @@ static void mb_report_err(mb_err_t code, const void *obj, const char *site) {
         g_core.on_error(code, obj, site);
 }
 
-/* 初始化 MiniBuf 全局核心与所有静态池 */
+/* Initialize global MiniBuf core state and all static pools */
 mb_err_t mb_init(const mb_init_cfg_t *cfg) {
     uint8_t i;
     mb_err_t err;
@@ -35,7 +49,7 @@ mb_err_t mb_init(const mb_init_cfg_t *cfg) {
             (cfg->npools == 0u) || (cfg->npools > MB_MAX_POOLS) || (cfg->desc_count == 0u)) 
         return MB_E_INVAL;
 
-    /* 校验池按 blk_size 升序排列，并逐个初始化 */
+    /* Validate pools are ordered by ascending blk_size and initialize each tier */
     for (i = 0u; i < cfg->npools; i++) {
         uint16_t reserve = 0u;
         if (cfg->pools[i].src_id != i) 
@@ -49,7 +63,7 @@ mb_err_t mb_init(const mb_init_cfg_t *cfg) {
             return err;
     }
 
-    err = mb_desc_pool_init(&g_core.desc_pool, cfg->desc_storage, cfg->desc_count); /* 初始化描述符池. */
+    err = mb_desc_pool_init(&g_core.desc_pool, cfg->desc_storage, cfg->desc_count); /* Initialize descriptor pool */
     if (err != MB_OK) 
         return err;
     g_core.pools       = cfg->pools;
@@ -61,26 +75,26 @@ mb_err_t mb_init(const mb_init_cfg_t *cfg) {
     return MB_OK;
 }
 
-/* 只读获取全局核心状态（供测试与诊断使用） */
+/* Return a read-only pointer to the global core state (diagnostics/tests) */
 const mb_core_t *mb_core_get(void) {
     return &g_core;
 }
 
-/* 根据块控制头计算 Payload 基址 */
+/* Compute payload base address from a block control header */
 uint8_t *mb_blk_base(const mb_blk_hdr_t *blk) {
     if (!g_core.initialized || (blk == NULL) || (blk->src_id >= g_core.npools)) 
         return NULL;
     return mb_pool_blk_base(&g_core.pools[blk->src_id], blk);
 }
 
-/* 根据块控制头获取块总容量 */
+/* Get total payload capacity of the pool block referenced by blk */
 uint16_t mb_blk_cap(const mb_blk_hdr_t *blk) {
     if (!g_core.initialized || (blk == NULL) || (blk->src_id >= g_core.npools)) 
         return 0u;
     return g_core.pools[blk->src_id].blk_size;
 }
 
-/* 内部写权限判定（供 mb_is_writable / mb_push / mb_put / mb_reserve 复用） */
+/* Internal write permission check shared by mb_is_writable / mb_push / mb_put / mb_reserve */
 static mb_err_t mb_check_writable(const mb_desc_t *seg) {
     if ((seg == NULL) || (seg->blk == NULL)) 
         return MB_E_INVAL;
@@ -94,7 +108,7 @@ static mb_err_t mb_check_writable(const mb_desc_t *seg) {
 }
 
 bool mb_is_writable(const mb_desc_t *seg) {
-    /* 全局唯一无锁判据：!(VIEW_RO) && ref==1 && !(RO | DEV_OWNED) */
+    /* Lock-free invariant: !(VIEW_RO) && ref==1 && !(RO | DEV_OWNED) */
     return (mb_check_writable(seg) == MB_OK);
 }
 
@@ -108,38 +122,38 @@ mb_err_t mb_alloc(uint16_t size, uint16_t headroom, uint8_t alloc_flags, mb_desc
         *out = NULL;
     if (!g_core.initialized || (out == NULL)) 
         return MB_E_INVAL;
-    need = (uint32_t)size + (uint32_t)headroom;     /* 用 uint32_t 计算总需求，防 uint16_t 加法回绕溢出 */
+    need = (uint32_t)size + (uint32_t)headroom;     /* Widen to uint32_t to prevent uint16_t wraparound */
     if (need > 0xFFFFu) 
         return MB_E_OVERFLOW;
 
     MB_CRIT_ENTER(cs);
     if (g_core.desc_pool.free_cnt == 0u) {
-        MB_CRIT_EXIT(cs);       /* 描述符不够. 出临界返回. */
+        MB_CRIT_EXIT(cs);       /* No free descriptors; exit critical section */
         return MB_E_NODESC;
     }
 
     for (i = 0u; i < g_core.npools; i++) {
         mb_err_t err;
-        if ((uint32_t)g_core.pools[i].blk_size < need)  
-            continue;       /* 该池中，块大小不够需求. 继续看接下来的池. */
+        if ((uint32_t)g_core.pools[i].blk_size < need) 
+            continue;       /* Block too small; try next larger tier */
         if (((alloc_flags & MB_ALLOC_DMA) != 0u) &&
-            ((g_core.pools[i].attr & MB_POOL_ATTR_DMA) == 0u))  
-            continue;       /* 非DMA能够使用内存池，返回. */
+            ((g_core.pools[i].attr & MB_POOL_ATTR_DMA) == 0u)) 
+            continue;       /* Skip non-DMA pool when DMA attribute is requested */
         err = mb_pool_alloc_blk(&g_core.pools[i], &g_core.pool_rts[i], alloc_flags, &blk);
         if (err == MB_OK) 
             break;
-        if ((alloc_flags & MB_ALLOC_FALLBACK_UP) == 0u)     /* 命中规格但分配失败时：带 FALLBACK_UP 允许升级到更大池 */
+        if ((alloc_flags & MB_ALLOC_FALLBACK_UP) == 0u)     /* Only escalate to larger tiers if FALLBACK_UP is set */
             break;
     }
 
-    if (blk == NULL) {      /* 整个池看完了没有合适的. 返回. */
+    if (blk == NULL) {      /* No suitable block available across all pools */
         MB_CRIT_EXIT(cs);
         return MB_E_NOMEM;
     }
 
-    d = mb_desc_pool_pop(&g_core.desc_pool);    /* 获取block描述符desc. */
+    d = mb_desc_pool_pop(&g_core.desc_pool);    /* Pop buffer descriptor */
     if (d == NULL) {
-        /* 获取失败，回滚，绝不漏块 */
+        /* Roll back block allocation on unexpected descriptor exhaustion */
         (void)mb_pool_free_blk(&g_core.pools[blk->src_id], &g_core.pool_rts[blk->src_id], blk);
         MB_CRIT_EXIT(cs);
         return MB_E_NODESC;
@@ -160,25 +174,25 @@ mb_err_t mb_alloc(uint16_t size, uint16_t headroom, uint8_t alloc_flags, mb_desc
 
 void mb_free(mb_desc_t *head) {
     mb_desc_t *seg;
-    if (head == NULL)   /* NULL空操作. */
+    if (head == NULL)   /* NULL is a no-op */
         return;
-    if (!g_core.initialized || !mb_desc_is_valid_ptr(&g_core.desc_pool, head)) {        /* 检查传入的地址是否合法. */
+    if (!g_core.initialized || !mb_desc_is_valid_ptr(&g_core.desc_pool, head)) {        /* Validate descriptor pointer */
         mb_report_err(MB_E_INVAL, head, "mb_free");
         return;
     }
-    if ((head->state != MB_STATE_OWNED) || ((head->flags & MB_DF_HEAD) == 0u)) {    /* 检查传入状态是否为OWNED已分配且为HEAD首描述符. */
+    if ((head->state != MB_STATE_OWNED) || ((head->flags & MB_DF_HEAD) == 0u)) {        /* Must be OWNED and a chain HEAD */
         mb_report_err(MB_E_STATE, head, "mb_free");
         return;
     }
 
     seg = head;
-    while (seg != NULL) {   /*逐段回收，每段独立进出一次临界区（保证长链也不会拉长关中断时间） */
+    while (seg != NULL) {   /* Free per segment with bounded critical section per iteration */
         mb_desc_t *next = seg->next;
         mb_blk_hdr_t *blk = seg->blk;
         mb_crit_state_t cs;
         MB_CRIT_ENTER(cs);
         if ((blk != NULL) && (blk->src_id < g_core.npools)) {
-            if (blk->ref_or_next > 0u) {    /* 操作引用计数. 等到引用计数归0再物理释放. */
+            if (blk->ref_or_next > 0u) {    /* Decrement refcount; reclaim block only when it hits 0 */
                 blk->ref_or_next--;
                 if (blk->ref_or_next == 0u) 
                     (void)mb_pool_free_blk(&g_core.pools[blk->src_id], &g_core.pool_rts[blk->src_id], blk);
@@ -186,13 +200,13 @@ void mb_free(mb_desc_t *head) {
                 mb_report_err(MB_E_STATE, blk, "mb_free_ref0");
             }
         }
-        (void)mb_desc_pool_push(&g_core.desc_pool, seg);    /* 将描述符挂回链表. */
+        (void)mb_desc_pool_push(&g_core.desc_pool, seg);    /* Return descriptor to free list */
         MB_CRIT_EXIT(cs);
         seg = next;
     }
 }
 
-/* 获取该描述符管理的payload起始地址. */
+/* Return pointer to valid payload start of seg */
 uint8_t *mb_data(const mb_desc_t *seg) {
     uint8_t *base;
     uint16_t cap;
@@ -205,19 +219,19 @@ uint8_t *mb_data(const mb_desc_t *seg) {
     return base + seg->off;
 }
 
-/* 获取该描述符管理的payload长度. */
+/* Return valid byte length of seg */
 uint16_t mb_len(const mb_desc_t *seg) {
     return (seg != NULL) ? seg->len : 0u;
 }
 
 uint16_t mb_tot_len(const mb_desc_t *buf) {
-    if ((buf == NULL) || ((buf->flags & MB_DF_HEAD) == 0u)) /* tot_len 仅在头段有效，非头段返回 0 防误读 */
+    if ((buf == NULL) || ((buf->flags & MB_DF_HEAD) == 0u)) /* tot_len is valid only on HEAD segments */
         return 0u;
     return buf->tot_len;
 }
 
 uint16_t mb_headroom(const mb_desc_t *seg) {
-    if (!mb_is_writable(seg))    /* 不可写（共享/只读/DMA 占用）时必须返回 0，杜绝调用方尝试向前扩张 */
+    if (!mb_is_writable(seg))    /* Return 0 when non-writable to prevent unsafe expansion */
         return 0u;
     return seg->off;
 }
@@ -232,14 +246,14 @@ uint16_t mb_tailroom(const mb_desc_t *seg) {
     return (used < (uint32_t)cap) ? (uint16_t)((uint32_t)cap - used) : 0u;
 }
 
-/* 向前扩张视图（在 Headroom 里加协议头；需可写） */
+/* Expand view toward the front (prepend protocol header in headroom; requires writable) */
 mb_err_t mb_push(mb_desc_t *buf, uint16_t n, uint8_t **out_data) {
     mb_err_t err;
     if (out_data != NULL) 
         *out_data = NULL;
     if ((buf == NULL) || ((buf->flags & MB_DF_HEAD) == 0u)) 
         return MB_E_INVAL;
-    err = mb_check_writable(buf);   /* 扩张会触及视图外空间，必须独占可写 */
+    err = mb_check_writable(buf);   /* Expansion touches memory outside current view */
     if (err != MB_OK) 
         return err;
     if (buf->off < n) 
@@ -255,7 +269,7 @@ mb_err_t mb_push(mb_desc_t *buf, uint16_t n, uint8_t **out_data) {
     return MB_OK;
 }
 
-/* 向后收缩视图（剥协议头；只读/共享视图也允许，因不会暴露或改写视图外数据） */
+/* Shrink view from the front (strip header; safe even on shared or read-only views) */
 mb_err_t mb_pull(mb_desc_t *buf, uint16_t n) {
     if ((buf == NULL) || ((buf->flags & MB_DF_HEAD) == 0u)) 
         return MB_E_INVAL;
@@ -268,7 +282,7 @@ mb_err_t mb_pull(mb_desc_t *buf, uint16_t n) {
     return MB_OK;
 }
 
-/* 在尾部追加数据空间（里程碑 1 为单段，作用于 buf 自身；需可写） */
+/* Expand view at the tail (single-segment in Milestone 1; requires writable) */
 mb_err_t mb_put(mb_desc_t *buf, uint16_t n, uint8_t **out_tail) {
     mb_err_t err;
     uint8_t *old_end;
@@ -284,7 +298,7 @@ mb_err_t mb_put(mb_desc_t *buf, uint16_t n, uint8_t **out_tail) {
     if (((uint32_t)buf->tot_len + (uint32_t)n) > 0xFFFFu) 
         return MB_E_OVERFLOW;
 
-    old_end      = mb_data(buf) + buf->len; /* 先记下旧末尾，再扩长度 */
+    old_end      = mb_data(buf) + buf->len; /* Capture tail start before incrementing len */
     buf->len     = (uint16_t)(buf->len + n);
     buf->tot_len = (uint16_t)(buf->tot_len + n);
     if (out_tail != NULL) 
@@ -292,7 +306,7 @@ mb_err_t mb_put(mb_desc_t *buf, uint16_t n, uint8_t **out_tail) {
     return MB_OK;
 }
 
-/* 截断缓冲区长度（视图缩小，只读/共享视图也允许） */
+/* Truncate buffer length (shrink view; safe even on shared or read-only views) */
 mb_err_t mb_trim(mb_desc_t *buf, uint16_t new_len) {
     if ((buf == NULL) || ((buf->flags & MB_DF_HEAD) == 0u)) 
         return MB_E_INVAL;
@@ -304,7 +318,7 @@ mb_err_t mb_trim(mb_desc_t *buf, uint16_t new_len) {
     return MB_OK;
 }
 
-/* 在空缓冲区上调整 Headroom 预留（仅 len == 0 且可写时允许） */
+/* Advance headroom reservation on an empty writable buffer (len == 0) */
 mb_err_t mb_reserve(mb_desc_t *buf, uint16_t n) {
     mb_err_t err;
     uint16_t cap;
@@ -320,5 +334,45 @@ mb_err_t mb_reserve(mb_desc_t *buf, uint16_t n) {
         return MB_E_NOROOM;
 
     buf->off = (uint16_t)(buf->off + n);
+    return MB_OK;
+}
+
+/* Shared internal primitive: pop a new descriptor sharing seg->blk (reused by split/clone/slice) */
+mb_err_t mb_seg_dup_raw(const mb_desc_t *seg, uint16_t off, uint16_t len, uint8_t flags, mb_desc_t **out) {
+    mb_crit_state_t cs;
+    mb_desc_t *d;
+    mb_blk_hdr_t *blk;
+
+    if (out != NULL)
+        *out = NULL;
+    if (!g_core.initialized || (seg == NULL) || (seg->blk == NULL) || (out == NULL))
+        return MB_E_INVAL;
+    blk = seg->blk;
+    if ((blk->bflags & MB_BF_DEV_OWNED) != 0u)  /* Reject adding shared refs to DMA-owned RX blocks */
+        return MB_E_BUSY;
+
+    MB_CRIT_ENTER(cs);
+    d = mb_desc_pool_pop(&g_core.desc_pool);
+    if (d == NULL) {
+        MB_CRIT_EXIT(cs);
+        return MB_E_NODESC;
+    }
+    if (blk->ref_or_next == 0xFFFFu) {  /* Guard against uint16_t refcount wraparound */
+        (void)mb_desc_pool_push(&g_core.desc_pool, d);
+        MB_CRIT_EXIT(cs);
+        return MB_E_OVERFLOW;
+    }
+    blk->ref_or_next++;
+    MB_CRIT_EXIT(cs);
+
+    d->next    = NULL;
+    d->blk     = blk;
+    d->off     = off;
+    d->len     = len;
+    d->tot_len = 0u;
+    d->flags   = flags;
+    d->state   = MB_STATE_OWNED;
+
+    *out = d;
     return MB_OK;
 }

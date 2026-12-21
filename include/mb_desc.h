@@ -5,31 +5,32 @@
 #include "mb_types.h"
 
 /*
- * 缓冲区描述符（视图对象，对应架构文档 4.2 节）
+ * Buffer descriptor (view object; spec section 4.2).
  *
- * 注意大小差异：
- * - 在 32 位 MCU 上（指针 4B）：sizeof(mb_desc_t) == 16 字节
- * - 在 64 位 PC 主机上（指针 8B）：sizeof(mb_desc_t) == 24 字节
+ * Size note:
+ * - On 32-bit MCUs (4-byte pointers): sizeof(mb_desc_t) == 16 bytes.
+ * - On 64-bit hosts (8-byte pointers): sizeof(mb_desc_t) == 24 bytes.
  *
- * 规则：描述符永远独占，不做引用计数；引用计数在 blk 指向的数据块上。
+ * Ownership rule: descriptors are exclusively owned and never ref-counted;
+ * reference counting lives on the underlying data block referenced by blk.
  */
 typedef struct mb_desc {
-    struct mb_desc *next;    /* 已分配：链中下一段；空闲：空闲链下一项 */
-    mb_blk_hdr_t   *blk;     /* 指向数据块控制头（已分配时非空） */
-    uint16_t        off;     /* 数据起点相对块基址的偏移（即 Headroom） */
-    uint16_t        len;     /* 本段有效数据长度 */
-    uint16_t        tot_len; /* 整条链总长度（仅头段有效） */
-    uint8_t         flags;   /* MB_DF_* */
-    uint8_t         state;   /* MB_STATE_* */
+    struct mb_desc *next;    /* Allocated: next segment in chain; free: next free descriptor */
+    mb_blk_hdr_t   *blk;     /* Backing data block header (non-NULL when allocated) */
+    uint16_t        off;     /* Data start offset relative to block base (headroom) */
+    uint16_t        len;     /* Valid byte length of this segment */
+    uint16_t        tot_len; /* Total chain length (valid only on the HEAD segment) */
+    uint8_t         flags;   /* MB_DF_* flags */
+    uint8_t         state;   /* MB_STATE_* magic value */
 } mb_desc_t;
 
-/* 描述符池（侵入式指针空闲链） */
+/* Descriptor pool (intrusive pointer free list) */
 typedef struct mb_desc_pool {
-    mb_desc_t *storage;      /* 静态数组首地址 */
-    mb_desc_t *free_head;    /* 空闲链头指针 */
-    uint16_t   total;        /* 描述符总数 */
-    uint16_t   free_cnt;     /* 当前空闲数量 */
-    uint16_t   min_free;     /* 历史最低水位 */
+    mb_desc_t *storage;      /* Static backing array base address */
+    mb_desc_t *free_head;    /* Free list head pointer */
+    uint16_t   total;        /* Total number of descriptors */
+    uint16_t   free_cnt;     /* Current number of free descriptors */
+    uint16_t   min_free;     /* Historical minimum free watermark */
 } mb_desc_pool_t;
 
 mb_err_t mb_desc_pool_init(mb_desc_pool_t *dp, mb_desc_t *storage, uint16_t count);

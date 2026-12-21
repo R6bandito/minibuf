@@ -1,0 +1,315 @@
+#include <stdio.h>
+#include <string.h>
+
+#include "mb_buf.h"
+#include "mb_chain.h"
+
+/*
+ * MiniBuf Phase 2 Step 1 (mb_chain) Test Suite
+ * All printf output is strictly ASCII to avoid Windows PowerShell 5.1 mojibake.
+ * Every pointer returned by TODO functions is NULL-guarded so unfinished stubs
+ * fail cleanly without crashing.
+ */
+
+static int g_pass = 0;
+static int g_fail = 0;
+
+static void record_check(int cond, const char *expr, const char *file, int line) {
+    if (cond)
+        g_pass++;
+    else {
+        g_fail++;
+        printf("  [FAIL] %s:%d: %s\n", file, line, expr);
+    }
+}
+
+#define CHECK(cond) record_check((cond) ? 1 : 0, #cond, __FILE__, __LINE__)
+
+/* --- Fixture: small multi-tier pools so chaining & rollback are easy to test --- */
+static uint8_t      g_p0_mem[4u * 32u];
+static mb_blk_hdr_t g_p0_ctrl[4u];
+static uint8_t      g_p1_mem[3u * 64u];
+static mb_blk_hdr_t g_p1_ctrl[3u];
+static mb_pool_rt_t g_rts[2u];
+static mb_desc_t    g_descs[12u];
+
+static const mb_pool_cfg_t g_pools[2u] = {
+    { g_p0_mem, g_p0_ctrl, 32u, 4u, MB_POOL_ATTR_NORMAL, 0u },
+    { g_p1_mem, g_p1_ctrl, 64u, 3u, MB_POOL_ATTR_NORMAL, 1u }
+};
+
+static mb_err_t init_fixture(void) {
+    mb_init_cfg_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.pools        = g_pools;
+    cfg.pool_rts     = g_rts;
+    cfg.pool_reserves = NULL;
+    cfg.npools       = 2u;
+    cfg.desc_storage = g_descs;
+    cfg.desc_count   = 12u;
+    cfg.on_error     = NULL;
+    return mb_init(&cfg);
+}
+
+static void check_all_freed(void) {
+    const mb_core_t *c = mb_core_get();
+    CHECK(c->pool_rts[0].free_cnt == 4u);
+    CHECK(c->pool_rts[1].free_cnt == 3u);
+    CHECK(c->desc_pool.free_cnt == 12u);
+}
+
+static void check_chain_invariants(const mb_desc_t *head) {
+    const mb_desc_t *seg;
+    uint32_t sum = 0u;
+    if (head == NULL)
+        return;
+    CHECK((head->flags & MB_DF_HEAD) != 0u);
+    for (seg = head; seg != NULL; seg = seg->next) {
+        if (seg != head)
+            CHECK((seg->flags & MB_DF_HEAD) == 0u);
+        sum += seg->len;
+    }
+    CHECK(sum == (uint32_t)head->tot_len);
+}
+
+static void fill_chain_seq(mb_desc_t *head, uint8_t start) {
+    mb_desc_t *seg;
+    uint8_t v = start;
+    for (seg = head; seg != NULL; seg = seg->next) {
+        uint8_t *p = mb_data(seg);
+        uint16_t i;
+        if (p == NULL)
+            return;
+        for (i = 0u; i < seg->len; i++)
+            p[i] = v++;
+    }
+}
+
+static uint16_t read_chain_all(const mb_desc_t *head, uint8_t *dst, uint16_t dst_cap) {
+    const mb_desc_t *seg;
+    uint16_t pos = 0u;
+    for (seg = head; seg != NULL; seg = seg->next) {
+        const uint8_t *p = mb_data(seg);
+        if ((p == NULL) || ((uint32_t)pos + seg->len > dst_cap))
+            return pos;
+        memcpy(dst + pos, p, seg->len);
+        pos = (uint16_t)(pos + seg->len);
+    }
+    return pos;
+}
+
+static int check_seq(const uint8_t *buf, uint16_t len, uint8_t start) {
+    uint16_t i;
+    for (i = 0u; i < len; i++) {
+        if (buf[i] != (uint8_t)(start + i))
+            return 0;
+    }
+    return 1;
+}
+
+/* ==========================================================================
+ * Step 4 tests: mb_chain
+ * ========================================================================== */
+
+static void test_chain_alloc_and_rollback(void) {
+    mb_desc_t *pkt = NULL;
+    mb_desc_t *fail_pkt = NULL;
+
+    printf(" [Step 4] test_chain_alloc_and_rollback\n");
+    CHECK(init_fixture() == MB_OK);
+
+    /* 150B + 10B headroom = 160B > max single blk 64B => needs multi-seg chain */
+    CHECK(mb_alloc_chain(150u, 10u, MB_ALLOC_NONE, &pkt) == MB_OK);
+    if (pkt != NULL) {
+        CHECK(pkt->tot_len == 150u);
+        CHECK(pkt->off == 10u);
+        CHECK(mb_seg_count(pkt) >= 3u);
+        check_chain_invariants(pkt);
+        if (pkt->next != NULL)
+            CHECK(pkt->next->off == 0u);
+        mb_free(pkt);
+    }
+    check_all_freed();
+
+    /* Total capacity is 4*32 + 3*64 = 320B; asking 400B must fail & rollback cleanly */
+    CHECK(mb_alloc_chain(400u, 0u, MB_ALLOC_NONE, &fail_pkt) == MB_E_NOMEM);
+    CHECK(fail_pkt == NULL);
+    check_all_freed();
+}
+
+static void test_chain_traverse(void) {
+    mb_desc_t *a = NULL;
+    mb_desc_t *b = NULL;
+    mb_desc_t *c = NULL;
+
+    printf(" [Step 4] test_chain_traverse\n");
+    CHECK(init_fixture() == MB_OK);
+    CHECK(mb_seg_first(NULL) == NULL);
+    CHECK(mb_seg_next(NULL) == NULL);
+    CHECK(mb_seg_count(NULL) == 0u);
+
+    CHECK(mb_alloc(20u, 0u, MB_ALLOC_NONE, &a) == MB_OK);
+    CHECK(mb_alloc(20u, 0u, MB_ALLOC_NONE, &b) == MB_OK);
+    CHECK(mb_alloc(20u, 0u, MB_ALLOC_NONE, &c) == MB_OK);
+    CHECK(mb_cat(a, b) == MB_OK);
+    CHECK(mb_cat(a, c) == MB_OK);
+
+    CHECK(mb_seg_first(a) == a);
+    CHECK(mb_seg_next(a) == b);
+    CHECK(mb_seg_next(b) == c);
+    CHECK(mb_seg_next(c) == NULL);
+    CHECK(mb_seg_count(a) == 3u);
+
+    mb_free(a);
+    check_all_freed();
+}
+
+static void test_chain_cat(void) {
+    mb_desc_t *a = NULL;
+    mb_desc_t *b = NULL;
+    uint8_t flat[64];
+
+    printf(" [Step 4] test_chain_cat\n");
+    CHECK(init_fixture() == MB_OK);
+
+    CHECK(mb_alloc(16u, 0u, MB_ALLOC_NONE, &a) == MB_OK);
+    CHECK(mb_alloc(24u, 0u, MB_ALLOC_NONE, &b) == MB_OK);
+    if (a != NULL && b != NULL) {
+        fill_chain_seq(a, 0x10u);
+        fill_chain_seq(b, 0x20u);
+
+        /* Reject self-concatenation */
+        CHECK(mb_cat(a, a) == MB_E_INVAL);
+
+        CHECK(mb_cat(a, b) == MB_OK);
+        CHECK((b->flags & MB_DF_HEAD) == 0u);
+        CHECK(a->tot_len == 40u);
+        check_chain_invariants(a);
+        CHECK(read_chain_all(a, flat, sizeof(flat)) == 40u);
+        CHECK(check_seq(flat, 16u, 0x10u));
+        CHECK(check_seq(flat + 16u, 24u, 0x20u));
+        mb_free(a);
+    }
+    check_all_freed();
+}
+
+static void test_chain_split_boundary(void) {
+    mb_desc_t *a = NULL;
+    mb_desc_t *b = NULL;
+    mb_desc_t *tail = NULL;
+
+    printf(" [Step 4] test_chain_split_boundary\n");
+    CHECK(init_fixture() == MB_OK);
+
+    CHECK(mb_alloc(20u, 0u, MB_ALLOC_NONE, &a) == MB_OK);
+    CHECK(mb_alloc(25u, 0u, MB_ALLOC_NONE, &b) == MB_OK);
+    if (a != NULL && b != NULL) {
+        CHECK(mb_cat(a, b) == MB_OK);
+        CHECK(mb_split(a, 0u, &tail) == MB_E_RANGE);
+        CHECK(mb_split(a, 45u, &tail) == MB_E_RANGE);
+
+        CHECK(mb_split(a, 20u, &tail) == MB_OK);
+        CHECK(tail == b);
+        CHECK(a->tot_len == 20u);
+        if (tail != NULL) {
+            CHECK(tail->tot_len == 25u);
+            check_chain_invariants(a);
+            check_chain_invariants(tail);
+            CHECK(mb_is_writable(a));
+            CHECK(mb_is_writable(tail));
+            mb_free(tail);
+        }
+        mb_free(a);
+    }
+    check_all_freed();
+}
+
+static void test_chain_split_midblock(void) {
+    mb_desc_t *a = NULL;
+    mb_desc_t *tail = NULL;
+    uint8_t flat[64];
+    uint8_t *p = NULL;
+
+    printf(" [Step 4] test_chain_split_midblock\n");
+    CHECK(init_fixture() == MB_OK);
+
+    CHECK(mb_alloc(30u, 0u, MB_ALLOC_NONE, &a) == MB_OK);
+    if (a != NULL) {
+        fill_chain_seq(a, 0x30u);
+        CHECK(mb_split(a, 12u, &tail) == MB_OK);
+        if (tail != NULL && a->blk != NULL) {
+            CHECK(a->tot_len == 12u);
+            CHECK(tail->tot_len == 18u);
+            CHECK(tail->blk == a->blk);
+            CHECK(a->blk->ref_or_next == 2u);
+            /* Both views must be read-only while sharing the block */
+            CHECK(!mb_is_writable(a));
+            CHECK(!mb_is_writable(tail));
+            CHECK(mb_put(a, 2u, &p) == MB_E_SHARED);
+            CHECK(mb_push(tail, 2u, &p) == MB_E_SHARED);
+
+            CHECK(read_chain_all(a, flat, sizeof(flat)) == 12u);
+            CHECK(check_seq(flat, 12u, 0x30u));
+            CHECK(read_chain_all(tail, flat, sizeof(flat)) == 18u);
+            CHECK(check_seq(flat, 18u, (uint8_t)(0x30u + 12u)));
+
+            /* Freeing head restores exclusivity on tail */
+            mb_free(a);
+            a = NULL;
+            CHECK(tail->blk->ref_or_next == 1u);
+            CHECK(mb_is_writable(tail));
+            mb_free(tail);
+        }
+        if (a != NULL)
+            mb_free(a);
+    }
+    check_all_freed();
+}
+
+static void test_chain_prepend(void) {
+    mb_desc_t *pkt = NULL;
+    uint8_t *orig_payload = NULL;
+    uint8_t *hdr = NULL;
+    uint8_t flat[64];
+
+    printf(" [Step 4] test_chain_prepend\n");
+    CHECK(init_fixture() == MB_OK);
+
+    CHECK(mb_alloc(16u, 0u, MB_ALLOC_NONE, &pkt) == MB_OK);
+    if (pkt != NULL) {
+        mb_desc_t *old_head = pkt;
+        orig_payload = mb_data(pkt);
+        fill_chain_seq(pkt, 0x50u);
+
+        CHECK(mb_prepend(&pkt, 14u, &hdr) == MB_OK);
+        if (pkt != old_head && hdr != NULL) {
+            memset(hdr, 0xAA, 14u);
+            CHECK((old_head->flags & MB_DF_HEAD) == 0u);
+            CHECK(pkt->tot_len == 30u);
+            CHECK(mb_seg_count(pkt) == 2u);
+            /* Original payload must NOT have moved */
+            CHECK(mb_data(old_head) == orig_payload);
+            /* New header placed near end of block so future push still works */
+            CHECK(mb_headroom(pkt) == (uint16_t)(mb_blk_cap(pkt->blk) - 14u));
+            check_chain_invariants(pkt);
+            CHECK(read_chain_all(pkt, flat, sizeof(flat)) == 30u);
+            CHECK(check_seq(flat + 14u, 16u, 0x50u));
+        }
+        mb_free(pkt);
+    }
+    check_all_freed();
+}
+
+int main(void) {
+    printf("MiniBuf M2 Step 1 (mb_chain) Test Suite\n");
+    printf("=== Running Step 4: mb_chain ===\n");
+    test_chain_alloc_and_rollback();
+    test_chain_traverse();
+    test_chain_cat();
+    test_chain_split_boundary();
+    test_chain_split_midblock();
+    test_chain_prepend();
+    printf("----------------------------------------\n");
+    printf("Summary: %d passed, %d failed\n", g_pass, g_fail);
+    return (g_fail == 0) ? 0 : 1;
+}

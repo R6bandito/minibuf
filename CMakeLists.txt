@@ -8,6 +8,7 @@ add_library(minibuf STATIC
     src/mb_pool.c
     src/mb_desc.c
     src/mb_buf.c
+    src/mb_chain.c
 )
 
 target_include_directories(minibuf PUBLIC include)
@@ -16,3 +17,7 @@ target_compile_options(minibuf PRIVATE -Wall -Wextra)
 add_executable(test_m1 tests/test_m1.c)
 target_link_libraries(test_m1 PRIVATE minibuf)
 target_compile_options(test_m1 PRIVATE -Wall -Wextra)
+
+add_executable(test_m2_chain tests/test_m2_chain.c)
+target_link_libraries(test_m2_chain PRIVATE minibuf)
+target_compile_options(test_m2_chain PRIVATE -Wall -Wextra)
