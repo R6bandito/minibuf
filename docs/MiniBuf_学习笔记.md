@@ -1,6 +1,6 @@
 # MiniBuf 架构总览与学习笔记
 
-> 从 **Phase 1** 到 **Phase 2** 系统梳理版，全部配图位于 `docs/notes_img/`（共 **21 张高清 PNG**）。完整原始设计见 [MiniBuf_架构设计_v0.1.md](MiniBuf_架构设计_v0.1.md)。
+> 从 **Phase 1** 到 **Phase 2** 系统梳理版，全部配图位于 `docs/notes_img/`（共 **26 张高清 PNG**），另附可交互压测回放看板 [diff_dashboard.html](diff_dashboard.html)。完整原始设计见 [MiniBuf_架构设计_v0.1.md](MiniBuf_架构设计_v0.1.md)。
 
 ---
 
@@ -203,6 +203,9 @@
 #### (2) `mb_slice`：跨段零拷贝子区间视图
 ![mb_slice 跨段零拷贝切片图解](notes_img/18_mb_slice_cross_seg.png)
 - `take = min(rem, avail)` 只决定当前段拿多少；外层 `while (rem > 0 && seg != NULL)` 自动清 `skip=0`、继续拿下一段并串链，无论跨几段都 **0 字节复制**，失败全回滚。
+- **刚切完当下不可写（`ref >= 2`）**，传 `view_flags` 的区别只在**之后**能否恢复可写（白名单只认 `0` 或 `MB_DF_VIEW_RO`，自动滤掉 `HEAD/DEV`）：
+  - **姿势 A（零拷贝解封）**：切时传 `0`，等原包 `mb_free(buf)` 后 `ref` 降回 `1`，切片**自动恢复独占可写**（若传 `MB_DF_VIEW_RO` 则永久只读）。
+  - **姿势 B（立刻改写）**：原包还要留着时，调 **`mb_make_writable(s)`** (COW) 拷出私有副本（并清掉 `VIEW_RO`），原包毫发无损。
 
 #### (3) `mb_make_writable`：按需写时复制（COW）
 ![mb_make_writable 写时复制 COW](notes_img/12_mb_make_writable_cow.png)
@@ -212,17 +215,76 @@
 
 ---
 
-### 3.3 `src/mb_access.c`（T07）— 跨段访问辅助（下一步 ⏳）
+### 3.3 `src/mb_access.c`（T07）— 跨段访问辅助 ✅ `65 passed, 0 failed`（6/6 已完成）
 
+> **定位**：把跨段边界屏蔽在底层，热路径尽量保持 **0 拷贝**；必须连续时才按最小范围搬移，并严格遵守“**全有或全无** / **继承 `MB_BF_DMA`** / **失败不改 `*pbuf`**”三条铁律。
+
+#### (1) `mb_header_ptr` 与 `mb_copy_out`（✅ 已完成）
 ![mb_header_ptr 双路径](notes_img/13_mb_header_ptr.png)
-- **`mb_header_ptr(buf, off, len, scratch)`**：段内连续直返内部裸指针（0 拷贝），跨段才拼进 `scratch[]`。
-- **`mb_copy_in / mb_copy_out`**：按逻辑偏移跨段读写（`copy_in` 逐段查可写）。
-- **`mb_pullup(buf, n)`**：保证前 `n` 字节在首段连续。
-- **`mb_linearize(&buf, headroom)`**：压平为单段连续块（对接无 SG 能力的 DMA，继承 `DMA` 属性）。
-- **`mb_compact_small(buf, threshold)`**：`COPYBREAK` 把长期留存的小包迁到小规格池。
+- **`mb_header_ptr(buf, off, len, scratch)`**：
+  - **快路径**：逻辑区间 `[off, off + len)` 完整落在单个段内 → **0 拷贝直返内部指针**（此时 `scratch == NULL` 也能成功！）；
+  - **慢路径**：跨段时直接复用 `mb_copy_out(buf, off, len, scratch) == len ? scratch : NULL`，消除重复的跨段拷贝循环。
+- **`mb_copy_out(buf, off, len, dst)`**：先跳过整段定位 `(seg, skip)`，再按 `min(len, tot_len - off)` **自动截断**逐段 `memcpy`，返回实际读出的字节数。
 
-**Phase 2 验收杀手锏：平坦数组差分测试**
+#### (2) `mb_copy_in` 与 `static bool all_segs_isWritable()`（✅ 已完成）
+![mb_copy_in 两阶段全有或全无跨段写入](notes_img/21_mb_copy_in_prepass.png)
+- **严格越界检查**：和 `copy_out` 自动截断不同，`copy_in` 只要 `(uint32_t)off + (uint32_t)len > (uint32_t)buf->tot_len` 立即返回 `MB_E_RANGE`，**1 个字节也不改**。
+- **两阶段“全有或全无”写入**：真正 `memcpy` 前先调 `static bool all_segs_isWritable(const mb_desc_t *buf, uint16_t off, uint16_t len)`，遍历本次碰到的**每一段**（跳过 `take == 0` 的空段），确认：
+  - `blk != NULL`、`!(MB_BF_DEV_OWNED)`、`!(MB_DF_VIEW_RO | MB_BF_RO)`、`ref_or_next == 1`、`mb_data(seg) != NULL`。
+  - 哪怕第 2 段共享/只读，第 1 段也**不会被改脏一半**！
+- **设计权衡（`bool` vs `mb_err_t`）**：返回 `bool` 让 `mb_copy_in()` 预检调用极简洁，但会把 `MB_E_BUSY` / `MB_E_RO` / `MB_E_SHARED` 三种原因压成同一个 `false`（当前失败统一返 `MB_E_SHARED`）。日后调试 DMA/只读块若需精确区分，可改成返回 `mb_err_t` 或加输出参数 `mb_err_t *why`。
+
+#### (3) 访问三兄弟对比：`mb_header_ptr` vs `mb_pullup` vs `mb_linearize`
+![访问三兄弟对比：mb_header_ptr · mb_pullup · mb_linearize](notes_img/22_mb_pullup_vs_header_vs_linearize.png)
+
+| API | 传参 | 前 `n` 字节已连续 | 跨段时 | 改链表吗 | 典型场景 |
+|---|---|---|---|---|---|
+| **`mb_header_ptr`** | `buf`（单指针 `const`） | 0 拷贝直返内部指针 | 拷进调用方栈 `scratch[]` | **不改** | 只读解析 ETH/IP/TCP 头 |
+| **`mb_pullup`** | `&buf`（二级指针 `**`） | 0 拷贝直返 `mb_data(head)` | 拉前 `n` 字节进新头，**释放被抽空旧前缀**，尾链不动 | **可能换头**（`tot_len` 不变） | 对标 BSD/Linux `m_pullup` |
+| **`mb_linearize`** | `&buf`（二级指针 `**`） | 单段可写且 `off >= headroom` → 0 拷贝 | 整包搬进 1 块连续新块（`next = NULL`），旧链全释放 | **可能换整链** | 老式无 SG 链表 DMA 发送 |
+
+#### (4) `mb_pullup(&pbuf, n, &out_data)`：先检测，跨段才“拉上去”（✅ 已完成）
+![mb_pullup 内部 4 步拆解](notes_img/23_mb_pullup_detail.png)
+- **核心误区澄清**：“消费旧前缀” **≠** “丢失数据”！整包逻辑长度 `tot_len` 和所有字节完好无损；被释放的只是**字节已被搬进 `new_head` 的旧碎片纸条/块**（共享块仅安全 `ref--`）。正因头节点可能换成 `new_head`，所以必须传二级指针 `mb_desc_t **pbuf`。
+- **快路径**：`head->len >= n` 时**零拷贝、零分配、零消费**，直接返回 `mb_data(head)`。
+- **慢路径 4 步**：① 预扫前 `n` 字节（拦 `DEV_OWNED`、汇总 `MB_BF_DMA`）；② `mb_alloc(n, head->off, alloc_flags, &new_head)` + `mb_copy_out()`（失败原 `*pbuf` 不动）；③ 断开并 `mb_free(head)` 回收完整消费段，边界段只改描述符 `off += rem, len -= rem`（不碰 `blk`，共享也安全！）；④ 拼回尾链、`new_head->tot_len = orig_tot_len`，更新 `*pbuf` 与 `*out_data`。
+
+**剥离算法逐帧拆解（`prev / seg / rem` 与 3 种收尾）**：
+![mb_pullup 剥离算法逐帧图解](notes_img/24_pullup_trim_algo.png)
+- **两个指针分工**：`prev` 永远指向**最后一个被“整段吃光”的节点**；`seg` 最终停在**第一个“没被整段吃光”的节点**（或 `NULL`）；`rem` 为还差多少字节凑够 `n`。
+- **循环顺序铁律**：`while ((seg != NULL) && (rem >= seg->len))` 内**先扣 `rem -= seg->len`** → 记 `prev = seg` → 再跳 `seg = seg->next`。
+- **3 种收尾全覆盖**：
+  - **砍在段中间**（`0 < rem < seg->len`）：`seg` **不会被释放**！`prev->next = NULL` 剪在 `prev` 与 `seg` 之间，`mb_free(head)` 只会停在 `prev`；对 `seg` 仅前推纸条取景框（`off += rem, len -= rem`），不改 `blk`（即使 `ref == 2` 共享也安全）。被搬走的前 `rem` 字节留在原物理块里暂作“死区”（避免无意义的左移 `memcpy`），等整块 `mb_free()` 时一次性回池（与 `mb_split` 情形 B 同理）。
+  - **正好砍在段边界**（`rem == 0, seg != NULL`）：`off += 0, len -= 0`，边界段原样保留，前面完整段全部断开释放。
+  - **整条链全吃光**（`seg == NULL`）：跳过 `if (seg != NULL)` 防空指针，全部旧段释放，`new_head->next = NULL`。
+
+#### (5) `mb_linearize` & `mb_compact_small`（✅ 已完成）
+- **`mb_linearize(&pbuf, headroom)`（整包拍平的真相）**：在本架构下 **1 个 `desc` 只绑定 1 块 `blk`**，物理上分散的多块内存**不可能**零拷贝并归同一个 `desc`！所谓“拍平”其实是**重分配 1 块足够大的新块 + `mb_copy_out` 全量搬家 + `mb_free(old)`**，专门兜底不支持 Scatter-Gather 链表的老式外设 DMA。
+  - 快路径：`old->next == NULL && mb_is_writable(old) && old->off >= headroom` 直接 0 拷贝返 `MB_OK`；
+  - 慢路径：预扫整链拦截 `MB_BF_DEV_OWNED`（`MB_E_BUSY`），任意段带 `MB_BF_DMA` 即继承 `MB_ALLOC_DMA`。
+- **`mb_compact_small(&pbuf, threshold)`（`COPYBREAK`）**：
+  - **为什么 `old->tot_len >= threshold` 返 `MB_OK` 而不是 `MB_E_INVAL`？**
+    - `threshold` 是**“小包判定门槛”**（优化提示），不是压缩目标上限！调用方在收包路径无脑调用 `mb_compact_small(&pkt, 256u)`，大包（如 572B）完全合法，只是不值得搬家；若返 `MB_E_INVAL` 会误触发 `on_error` 回调与 `err_cnt`。
+  - **为什么不需要在 `g_core` 额外缓存全局最小池？**
+    - `core->pools[0]` 因升序约束天然就是全局最小池，0 额外字段开销；
+    - 仅看全局最小池会漏掉 3 种真实情况：① `old->off`（`headroom`）占空间（`need = tot_len + off`）；② `MB_BF_DMA` 属性筛选（如 `pool0=32B NORM`、`pool1=128B DMA` 时 20B DMA 包必须留在 `pool1`！）；③ 多级池中间档（如 `120B` 从 `1536B` 缩到 `256B`）或小池临时已空。
+  - **零冗余快路径**：先累加 `old_total_cap`，顺手扫 `core->pools[]` 看是否存在**严格更小 + 装得下 `need` + 满足 DMA** 的档位；不存在则 **0 分配直接返 `MB_OK`**；存在才调用 `mb_alloc()`（尽力而为，小池空或未变小就原地保留旧包返 `MB_OK`）。
+
+---
+
+### 3.4 `tests/test_m2_diff.c` — 平坦数组 Oracle 随机差分压测 ✅ `50,007 passed, 0 failed`
+
 ![Phase 2 平坦数组差分测试](notes_img/14_diff_testing.png)
+![MiniBuf Phase 2 压轴差分测试仪表盘](notes_img/25_diff_test_dashboard.png)
+
+> **可交互回放看板**：浏览器打开 [diff_dashboard.html](diff_dashboard.html)，支持播放/暂停、调速、拖动时间轴、点击折线跳转，实时观察 4 级池块格、`reserve` 水位线、16 个并发槽位段数与共享 `ref`。
+
+- **测试夹具**：`32B×32 (NORM, r=2)` · `64B×24 (NORM, r=2)` · `128B×16 (DMA, r=1)` · `256B×12 (DMA, r=1)` · `128 张 desc` · `16 个并发槽位` · 固定种子 `0x4D425546`。
+- **5 条每步全量不变量**：① `HEAD`/状态魔数/无环/`off+len <= cap`；② `tot_len == Σ seg->len == oracle.len`；③ `mb_copy_out` 与平坦数组 Oracle **逐字节相等**；④ 遍历所有存活槽位反推每块引用数 **严格等于 `ctrl[].ref_or_next`**；⑤ `live_descs + desc_pool.free_cnt == 128`。
+- **极限战报**：
+  - 最大链表深度 **`30` 段**，单块最高并发共享 **`ref = 10`**；
+  - `POOL 0/1` 严守 `reserve = 2`（`min_free = 2`）；`POOL 2/3` 与 `desc` 压到 `min_free = 0` 仍零崩溃、零泄漏，收官全部 **100% 归仓**！
+- **诚实备注**：`mb_put / mb_trim` 按 M1 文档声明的“单段语义”测试（仅 `next == NULL` 时调用）；`reserve` 因随机 `alloc` 多为 `sz > 0` 而大多跳过（如需重点压测可将部分 `alloc` 设为 `sz = 0`）。
 
 ---
 
@@ -246,6 +308,8 @@
 | 8 | 派生新块一律**继承 `MB_BF_DMA`** | 防新头段/COW 副本误落 DTCM 导致 TX DMA 失败 |
 | 9 | 释放尽量走**单一出口 `mb_free()`** | 自动复用微临界区、错误上报与未来外部内存回收 |
 | 10 | 失败时**原样 `return err`**，输出指针先清 `NULL` | 不吞掉 `MB_E_NODESC` 等真实错误码，不留野值 |
+| 11 | 跨段写操作先做**全段可写预检**，全过才 `memcpy` | 防止后段共享/只读/DMA 占用导致前段被改脏一半 |
+| 12 | 优化提示型 API 无事可做时返 **`MB_OK`** | `MB_E_INVAL` 专用于真实 Bug/非法参数，不污染错误计数与钩子 |
 
 ---
 
@@ -258,11 +322,11 @@
 | **Phase 1** | `mb_buf.c` (T03/T04) — 总控台与单段视图 API | ✅ 已完成 | `82 / 82` |
 | **Phase 2** | `mb_chain.c` (T05) — `alloc_chain / cat / split / prepend` | ✅ 已完成 | `106 / 106` |
 | **Phase 2** | `mb_share.c` (T06) — `ref_count / clone / slice / make_writable` | ✅ 已完成 | `97 / 97` |
-| **Phase 2** | `mb_access.c` (T07) — `header_ptr / copy / pullup / linearize / compact` | ⏳ 下一步 | — |
-| **Phase 2** | `test_m2_diff.c` — 平坦数组 Oracle 随机差分压测 | ⏳ 待开始 | — |
-| **Phase 3** | `mb_ext / mb_svc / mb_port` (T08/T09/T10) — 外部 DMA · 延迟回收 · 多线程 | 📋 规划中 | — |
+| **Phase 2** | `mb_access.c` (T07) — `header_ptr / copy / pullup / linearize / compact` | ✅ 已完成（6/6） | `65 / 65` |
+| **Phase 2** | `test_m2_diff.c` — 平坦数组 Oracle 随机差分压测（50,000 步） | ✅ 已完成 | `50,007 / 50,007` |
+| **Phase 3** | `mb_ext / mb_svc / mb_port` (T08/T09/T10) — 外部 DMA · 延迟回收 · 多线程 | 📋 下一步 | — |
 
-> **当前累计：`402 passed, 0 failed` · `gcc -std=c99 -Wall -Wextra` 0 错误 0 警告 · 全仓代码标准英文注释**
+> **Phase 1 + Phase 2 全部通关！累计：`50,474 passed, 0 failed` · `gcc -std=c99 -Wall -Wextra` 0 错误 0 警告 · 全仓代码标准英文注释**
 
 ---
 
@@ -275,5 +339,7 @@
 .\build.ps1 3       # 只跑 Phase 1 Step 3 (mb_buf)
 .\build.ps1 chain   # 只跑 Phase 2 Step 1 (mb_chain)
 .\build.ps1 share   # 只跑 Phase 2 Step 2 (mb_share)
-.\build.ps1         # 全跑（M1 + mb_chain + mb_share，当前 402/402）
+.\build.ps1 access  # 只跑 Phase 2 Step 3 (mb_access，65/65)
+.\build.ps1 diff    # 只跑 Phase 2 压轴差分压测 + 输出 build/diff_trace.json
+.\build.ps1         # 全跑（M1 + mb_chain + mb_share + mb_access + diff，50,474/50,474）
 ```
