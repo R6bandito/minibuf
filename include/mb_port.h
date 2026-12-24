@@ -18,4 +18,7 @@ typedef uint32_t mb_crit_state_t;
 /* Unified error hook callback type (spec section 5.9) */
 typedef void (*mb_error_hook_t)(mb_err_t code, const void *obj, const char *site);
 
+/* Optional hook invoked to wake the deferred-reclaim service task (spec section 4.6) */
+typedef void (*mb_svc_notify_t)(uint32_t svc_flags);
+
 #endif /* MB_PORT_H */

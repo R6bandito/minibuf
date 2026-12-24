@@ -3,6 +3,7 @@
 
 #include "mb_cfg.h"
 #include "mb_desc.h"
+#include "mb_ext.h"
 #include "mb_pool.h"
 #include "mb_port.h"
 #include "mb_types.h"
@@ -16,14 +17,22 @@ typedef struct mb_init_cfg {
     mb_desc_t           *desc_storage;   /* Static descriptor backing array */
     uint16_t             desc_count;     /* Number of descriptors */
     mb_error_hook_t      on_error;       /* Optional error hook callback (may be NULL) */
+    /* Optional Phase 3 external memory & deferred reclaim configuration (NULL/0 = disabled) */
+    mb_ext_t            *ext_storage;    /* Static mb_ext_t control object array */
+    uint16_t             ext_count;      /* Number of external control objects */
+    mb_svc_notify_t      svc_notify;     /* Optional wakeup hook for mb_service() */
 } mb_init_cfg_t;
 
-/* Global core state (Milestone 1 subset; spec section 4.6) */
+/* Global core state (spec section 4.6) */
 typedef struct mb_core {
     const mb_pool_cfg_t *pools;
     mb_pool_rt_t        *pool_rts;
     uint8_t              npools;
     mb_desc_pool_t       desc_pool;
+    mb_ext_pool_t        ext_pool;       /* Phase 3: external memory control objects */
+    mb_ext_t            *reclaim_head;   /* Phase 3: intrusive deferred reclaim chain */
+    uint32_t             svc_flags;      /* Phase 3: MB_SVC_* pending event flags */
+    mb_svc_notify_t      svc_notify;     /* Phase 3: service task wakeup callback */
     mb_error_hook_t      on_error;
     uint32_t             err_cnt;
     mb_err_t             last_err;

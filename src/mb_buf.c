@@ -66,9 +66,16 @@ mb_err_t mb_init(const mb_init_cfg_t *cfg) {
     err = mb_desc_pool_init(&g_core.desc_pool, cfg->desc_storage, cfg->desc_count); /* Initialize descriptor pool */
     if (err != MB_OK) 
         return err;
+    /* Optional Phase 3 external memory control object pool */
+    if ((cfg->ext_storage != NULL) && (cfg->ext_count > 0u)) {
+        err = mb_ext_pool_init(&g_core.ext_pool, cfg->ext_storage, cfg->ext_count);
+        if (err != MB_OK)
+            return err;
+    }
     g_core.pools       = cfg->pools;
     g_core.pool_rts    = cfg->pool_rts;
     g_core.npools      = cfg->npools;
+    g_core.svc_notify  = cfg->svc_notify;
     g_core.on_error    = cfg->on_error;
     g_core.initialized = true;
 
@@ -82,14 +89,22 @@ const mb_core_t *mb_core_get(void) {
 
 /* Compute payload base address from a block control header */
 uint8_t *mb_blk_base(const mb_blk_hdr_t *blk) {
-    if (!g_core.initialized || (blk == NULL) || (blk->src_id >= g_core.npools)) 
+    if (!g_core.initialized || (blk == NULL))
+        return NULL;
+    if (blk->src_id == MB_SRC_EXT)
+        return ((const mb_ext_t *)blk)->base;   /* hdr sits at offset 0 of mb_ext_t */
+    if (blk->src_id >= g_core.npools)
         return NULL;
     return mb_pool_blk_base(&g_core.pools[blk->src_id], blk);
 }
 
-/* Get total payload capacity of the pool block referenced by blk */
+/* Get total payload capacity of the pool or external block referenced by blk */
 uint16_t mb_blk_cap(const mb_blk_hdr_t *blk) {
-    if (!g_core.initialized || (blk == NULL) || (blk->src_id >= g_core.npools)) 
+    if (!g_core.initialized || (blk == NULL))
+        return 0u;
+    if (blk->src_id == MB_SRC_EXT)
+        return ((const mb_ext_t *)blk)->cap;
+    if (blk->src_id >= g_core.npools)
         return 0u;
     return g_core.pools[blk->src_id].blk_size;
 }
@@ -199,6 +214,9 @@ void mb_free(mb_desc_t *head) {
             } else {
                 mb_report_err(MB_E_STATE, blk, "mb_free_ref0");
             }
+        } else if ((blk != NULL) && (blk->src_id == MB_SRC_EXT)) {
+            /* TODO [T09]: decrement ref; on 0, invoke free_fn immediately or defer via reclaim_head */
+            mb_report_err(MB_E_STATE, blk, "mb_free_ext_todo");
         }
         (void)mb_desc_pool_push(&g_core.desc_pool, seg);    /* Return descriptor to free list */
         MB_CRIT_EXIT(cs);

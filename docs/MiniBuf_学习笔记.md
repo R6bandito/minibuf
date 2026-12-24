@@ -1,22 +1,24 @@
 # MiniBuf 架构总览与学习笔记
 
-> 从 **Phase 1** 到 **Phase 2** 系统梳理版，全部配图位于 `docs/notes_img/`（共 **26 张高清 PNG**），另附可交互压测回放看板 [diff_dashboard.html](diff_dashboard.html)。完整原始设计见 [MiniBuf_架构设计_v0.1.md](MiniBuf_架构设计_v0.1.md)。
+> **Phase 1 + Phase 2 完整框架梳理版**（附 Phase 3 启动快照），全部配图位于 `docs/notes_img/`（共 **27 张高清 PNG**），另附可交互压测回放看板 [diff_dashboard.html](diff_dashboard.html)。完整原始设计见 [MiniBuf_架构设计_v0.1.md](MiniBuf_架构设计_v0.1.md)。
 
 ---
 
 ## 目录
 
-1. [全局鸟瞰（30 秒看懂 MiniBuf）](#1-全局鸟瞰30-秒看懂-minibuf)
+1. [全局鸟瞰与 Phase 1+2 完整框架地图](#1-全局鸟瞰与-phase-12-完整框架地图)
 2. [Phase 1：底座三件套（`mb_pool` · `mb_desc` · `mb_buf`）](#2-phase-1底座三件套mb_pool--mb_desc--mb_buf)
 3. [Phase 2：完整核心引擎（`mb_chain` · `mb_share` · `mb_access`）](#3-phase-2完整核心引擎mb_chain--mb_share--mb_access)
-4. [端到端视角：一个数据包的一生](#4-端到端视角一个数据包的一生)
-5. [高频避坑与全局铁律速查表](#5-高频避坑与全局铁律速查表)
-6. [全项目进度总表](#6-全项目进度总表)
-7. [常用构建与测试命令](#7-常用构建与测试命令)
+4. [Phase 1 + Phase 2 API 速查总表](#4-phase-1--phase-2-api-速查总表)
+5. [端到端视角：一个数据包的一生](#5-端到端视角一个数据包的一生)
+6. [Phase 3 启动快照（`mb_port` · `mb_ext` · `mb_diag`）](#6-phase-3-启动快照mb_port--mb_ext--mb_diag)
+7. [高频避坑与全局铁律速查表](#7-高频避坑与全局铁律速查表)
+8. [全项目进度总表](#8-全项目进度总表)
+9. [常用构建与测试命令](#9-常用构建与测试命令)
 
 ---
 
-## 1. 全局鸟瞰（30 秒看懂 MiniBuf）
+## 1. 全局鸟瞰与 Phase 1+2 完整框架地图
 
 > **一句话定位：“纸条独占、货箱共享、账本带外、静态零 `malloc`。”**
 
@@ -25,6 +27,7 @@
 - 跨任务只传 `mb_desc_t*` 指针 → **零拷贝流转**
 - 编译期静态多级固定块池 → **O(1) 分配与回收、无碎片、可预测**
 
+![MiniBuf Phase 1 + Phase 2 完整框架地图](notes_img/26_phase1_2_api_map.png)
 ![MiniBuf 全景分层架构与当前进度总览](notes_img/00_architecture_overview.png)
 
 ### 用你熟悉的 Go 切片秒懂基因
@@ -288,13 +291,53 @@
 
 ---
 
-## 4. 端到端视角：一个数据包的一生
+## 4. Phase 1 + Phase 2 API 速查总表
+
+| 模块 | API | 所有权 | 是否拷 Payload | 进临界区 | 继承 `MB_BF_DMA` |
+|---|---|---|---|---|---|
+| `mb_buf` | `mb_alloc` | `[out]` 返回新头 | 否 | **是（唯三之一）** | 按 `alloc_flags` |
+| `mb_buf` | `mb_free` | `[consume]` 必消费 | 否 | **是（每段一次）** | — |
+| `mb_buf` | `mb_seg_dup_raw` | `[out]` 共享分身 | 否 | **是（唯三之一）** | 同原 `blk` |
+| `mb_buf` | `mb_push / pull / put / trim / reserve` | `[modify]` 原地改视图 | 否 | 否（扩必查可写） | — |
+| `mb_buf` | `mb_is_writable / headroom / tailroom` | `[borrow]` 只读查询 | 否 | 否（无锁判据） | — |
+| `mb_chain` | `mb_alloc_chain` | `[out]` 事务分配 | 否 | 复用 `mb_alloc` | 按 `alloc_flags` |
+| `mb_chain` | `mb_cat(head, tail)` | `[consume tail]` 仅 `OK` 时 | 否 | 否 | — |
+| `mb_chain` | `mb_split(head, at, &tail)` | `[out tail]` | 否（中段 `ref++`） | 复用 `dup_raw` | 同原 `blk` |
+| `mb_chain` | `mb_prepend(&pbuf, n, &hdr)` | `[replace head]` | 否 | 复用 `mb_alloc` | **是** |
+| `mb_share` | `mb_ref_count` | `[borrow]` | 否 | 否 | — |
+| `mb_share` | `mb_clone / mb_slice` | `[out]` 共享视图 | 否 | 复用 `dup_raw` | 同原 `blk` |
+| `mb_share` | `mb_make_writable` | `[modify]` COW | 仅共享段有效字节 | 复用 `alloc/free` | **是** |
+| `mb_access` | `mb_header_ptr` | `[borrow]` | 单段 **0** / 跨段 `scratch` | 否 | — |
+| `mb_access` | `mb_copy_out` | `[borrow]` | 是（尾部自动截断） | 否 | — |
+| `mb_access` | `mb_copy_in` | `[modify]` | 是（先 `all_segs_isWritable`） | 否 | — |
+| `mb_access` | `mb_pullup(&pbuf, n, &dp)` | `[replace head]` | 首段够 **0** / 跨段拉前 `n` | 复用 `alloc/free` | **是** |
+| `mb_access` | `mb_linearize(&pbuf, hr)` | `[replace chain]` | 单段够 **0** / 否则全量搬家 | 复用 `alloc/free` | **是** |
+| `mb_access` | `mb_compact_small(&pbuf, thr)` | `[replace chain]` | `< thr` 且有更小档才搬 | 复用 `alloc/free` | **是** |
+
+---
+
+## 5. 端到端视角：一个数据包的一生
 
 ![一个数据包的一生：端到端零拷贝全链路](notes_img/20_packet_lifecycle_end2end.png)
 
 ---
 
-## 5. 高频避坑与全局铁律速查表
+## 6. Phase 3 启动快照（`mb_port` · `mb_ext` · `mb_diag`）
+
+> Phase 3 要解决的 3 个现实工程问题：**外部内存接入与 ISR 延迟回收（T09）**、**真多线程与中断并发压测（T08）**、**在线诊断与泄漏定位（T10）**。
+
+1. **`mb_port.h` 移植极简（< 20 行）**：
+   - 全库只有 `mb_buf.c` 的 **3 个函数**（`mb_alloc / mb_free / mb_seg_dup_raw`）进微临界区，无嵌套锁、零死锁风险。
+   - 移植只需：`MB_CRIT_ENTER/EXIT`（MCU 用 `PRIMASK`/`BASEPRI`，**别用 Mutex**，因为 ISR 会调用 `mb_free`！）+ `MB_IN_ISR()` + 可选 `svc_notify`。
+2. **`mb_ext.c`（T09）— 类比 lwIP `PBUF_ROM` / `PBUF_CUSTOM`**：
+   - `mb_ext_t` 住在内部 RAM，`hdr` 位于**偏移 0**（静态断言锁定），`desc->blk` 统一指向 `&ext->hdr`，上层 `cat/split/clone/slice` **零改动兼容 Flash/SDRAM/DMA 环**。
+   - `ext->link` 互斥两副面孔：空闲时串 `ext_free` 栈；ISR 释放且无 `MB_BF_FREE_ISR_SAFE` 时挂 `reclaim_head`（永不满、不丢项），由任务上下文 `mb_service()` 安全调 `free_fn()`。
+   - `free_fn` 三种模式：`NULL`（Flash 常量）/ `FREE_ISR_SAFE`（ISR 直调）/ 普通回调（任务直调、ISR 延迟）。
+   - **当前进度**：控制对象池 **`4/6` 已通过**（`init / is_valid_ptr / pop / push`，`8 passed, 2 failed`）；剩余 `mb_attach_ext`、`mb_free` 外部回收接线、`mb_service`。
+
+---
+
+## 7. 高频避坑与全局铁律速查表
 
 | # | 铁律 / 避坑点 | 原因 |
 |---|---|---|
@@ -313,7 +356,7 @@
 
 ---
 
-## 6. 全项目进度总表
+## 8. 全项目进度总表
 
 | 阶段 | 模块 / 任务 | 状态 | 测试 |
 |---|---|---|---|
@@ -324,13 +367,14 @@
 | **Phase 2** | `mb_share.c` (T06) — `ref_count / clone / slice / make_writable` | ✅ 已完成 | `97 / 97` |
 | **Phase 2** | `mb_access.c` (T07) — `header_ptr / copy / pullup / linearize / compact` | ✅ 已完成（6/6） | `65 / 65` |
 | **Phase 2** | `test_m2_diff.c` — 平坦数组 Oracle 随机差分压测（50,000 步） | ✅ 已完成 | `50,007 / 50,007` |
-| **Phase 3** | `mb_ext / mb_svc / mb_port` (T08/T09/T10) — 外部 DMA · 延迟回收 · 多线程 | 📋 下一步 | — |
+| **Phase 3** | `mb_ext.c` (T09) — 外部内存与延迟回收 | 🚧 进行中（4/6 池已通） | `8 / 10` |
+| **Phase 3** | `mb_port / mb_diag` (T08/T10) — 多线程压测 · 诊断体检 | 📋 待开始 | — |
 
-> **Phase 1 + Phase 2 全部通关！累计：`50,474 passed, 0 failed` · `gcc -std=c99 -Wall -Wextra` 0 错误 0 警告 · 全仓代码标准英文注释**
+> **Phase 1 + Phase 2 全套通关：`50,474 passed, 0 failed` · `gcc -std=c99 -Wall -Wextra` 0 错误 0 警告 · 全仓代码标准英文注释**
 
 ---
 
-## 7. 常用构建与测试命令
+## 9. 常用构建与测试命令
 
 ```powershell
 # 在 E:\minibuf 下执行
@@ -341,5 +385,6 @@
 .\build.ps1 share   # 只跑 Phase 2 Step 2 (mb_share)
 .\build.ps1 access  # 只跑 Phase 2 Step 3 (mb_access，65/65)
 .\build.ps1 diff    # 只跑 Phase 2 压轴差分压测 + 输出 build/diff_trace.json
-.\build.ps1         # 全跑（M1 + mb_chain + mb_share + mb_access + diff，50,474/50,474）
+.\build.ps1 ext     # 只跑 Phase 3 Step 1 (mb_ext，当前 8/10)
+.\build.ps1         # 全跑 Phase 1 + Phase 2（50,474/50,474）
 ```

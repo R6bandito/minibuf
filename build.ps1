@@ -16,7 +16,8 @@ $CoreSrc = @(
     (Join-Path $Root "src/mb_buf.c"),
     (Join-Path $Root "src/mb_chain.c"),
     (Join-Path $Root "src/mb_share.c"),
-    (Join-Path $Root "src/mb_access.c")
+    (Join-Path $Root "src/mb_access.c"),
+    (Join-Path $Root "src/mb_ext.c")
 )
 $IncFlag = "-I$(Join-Path $Root 'include')"
 
@@ -52,6 +53,9 @@ if ($Step -in @("1", "2", "3")) {
 } elseif ($Step -in @("diff", "7")) {
     $Trace = Join-Path $BuildDir "diff_trace.json"
     $rc = Invoke-BuildAndRun "test_m2_diff" "tests/test_m2_diff.c" $Trace
+    exit $rc
+} elseif ($Step -in @("ext", "8")) {
+    $rc = Invoke-BuildAndRun "test_m3_ext" "tests/test_m3_ext.c"
     exit $rc
 } else {
     $rc1 = Invoke-BuildAndRun "test_m1" "tests/test_m1.c"

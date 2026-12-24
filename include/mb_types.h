@@ -35,8 +35,17 @@ typedef enum {
 #define MB_BF_RO        ((uint8_t)(1u << 1)) /* Backing storage is read-only (e.g. Flash) */
 #define MB_BF_DMA       ((uint8_t)(1u << 2)) /* Accessible by DMA hardware */
 #define MB_BF_CACHED    ((uint8_t)(1u << 3)) /* Resides in D-Cacheable memory */
-#define MB_BF_DEV_OWNED ((uint8_t)(1u << 4)) /* DMA write in progress; CPU access forbidden */
-#define MB_BF_EXT       ((uint8_t)(1u << 5)) /* External memory control object */
+#define MB_BF_DEV_OWNED       ((uint8_t)(1u << 4)) /* DMA write in progress; CPU access forbidden */
+#define MB_BF_EXT             ((uint8_t)(1u << 5)) /* External memory control object */
+#define MB_BF_FREE_ISR_SAFE   ((uint8_t)(1u << 6)) /* External free_fn may execute inside ISR */
+#define MB_BF_RECLAIM_PENDING ((uint8_t)(1u << 7)) /* Queued on intrusive deferred reclaim list */
+
+/* Service context notification bits (spec section 4.6) */
+#define MB_SVC_RECLAIM_PENDING ((uint32_t)(1u << 0)) /* Deferred external blocks awaiting mb_service */
+#define MB_SVC_LOW_MEM         ((uint32_t)(1u << 1)) /* Pool hit reserve/low-water threshold */
+
+/* Callback invoked when the last reference to an external block drops to 0 */
+typedef void (*mb_ext_free_fn_t)(void *base, uint16_t cap, void *arg);
 
 /* Pool attributes stored in mb_pool_cfg_t.attr */
 #define MB_POOL_ATTR_NORMAL ((uint8_t)0u)
