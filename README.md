@@ -11,7 +11,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/C-C99-blue.svg" alt="C99" />
   <img src="https://img.shields.io/badge/malloc-zero-success.svg" alt="Zero malloc" />
-  <img src="https://img.shields.io/badge/tests-50%2C603%20passed-brightgreen.svg" alt="Tests" />
+  <img src="https://img.shields.io/badge/tests-50%2C616%20passed-brightgreen.svg" alt="Tests" />
   <img src="https://img.shields.io/badge/warnings-0-brightgreen.svg" alt="Zero Warnings" />
 </p>
 
@@ -59,6 +59,34 @@
 
 ---
 
+## 一行代码快速上手（X-Macro 默认实例）
+
+无需手写 30–40 行静态池数组。只需编辑 [include/mb_pools_def.h](include/mb_pools_def.h) 中的一张表：
+
+```c
+#define MB_POOL_LIST(X)                                  \
+    X(small,   64u,    32u,   2u,   MB_POOL_ATTR_NORMAL) \
+    X(mid,    256u,    16u,   2u,   MB_POOL_ATTR_DMA)    \
+    X(large, 1536u,     8u,   1u,   MB_POOL_ATTR_DMA)
+```
+
+> [!IMPORTANT]
+> **必须按 `blk_size` 从小到大（升序）填写！** 例如 `64 → 256 → 1536`。`mb_alloc()` 按表顺序从头扫描匹配首个装得下的池；如果把大池排在小池前面（如 `256 → 64`），初始化时会直接返回 **`MB_E_INVAL`**。
+
+随后编入 `src/mb_easy.c`，在启动处调用一行即可：
+
+```c
+#include "mb_easy.h"
+
+MB_INIT_DEFAULT(); /* 等价于 mb_init_default(NULL, NULL) */
+```
+
+- 自动生成 32 B 对齐的 Payload 缓冲、带外 4 B `ctrl[]`、`rt`、Flash `const` 配置表、描述符池与外部控制对象池，且自动保证 `src_id == index`；
+- 在 STM32H7 等多内存域 MCU 上，可覆写 `MB_MEM_ATTR_POOL_MEM` / `MB_MEM_ATTR_CTRL` 指定 `.dma_ram` / `.dtcm`；
+- 需要多实例或完全自定义布局时，依然可以直接调用底层 `mb_init(&cfg)`。
+
+---
+
 ## 目录结构
 
 ```text
@@ -94,6 +122,7 @@ minibuf/
 .\build.ps1 mt      # 6 线程 + 模拟 ISR 并发压力测试
 .\build.ps1 diag    # mb_diag 统计 / I1-I7 审计 / 故障注入 / 泄漏转储
 .\build.ps1 e2e     # 端到端零拷贝 RX/TX 集成演示
+.\build.ps1 easy    # X-Macro 一行启动默认实例演示
 ```
 
 ### CMake
@@ -120,7 +149,8 @@ cmake --build build
 | Phase 3 | `test_m3_mt` | 6 POSIX 线程 + 模拟 ISR 并发压测（~63k 次操作，0 丢失） | `17 / 17` |
 | Phase 3 | `test_m3_diag` | `mb_stats`、`mb_check`（I1/I2/I4/I7 故障注入）、`mb_dump_leaks` | `25 / 25` |
 | MVP | `test_m3_e2e` | 端到端零拷贝 RX/TX（RAM+Flash 混链）与 OOM 恢复 | `54 / 54` |
-| **合计** | **9 套全绿** | **0 泄漏 · 0 损坏 · 0 ISR 违规回调** | **`50,603 / 50,603`** |
+| Easy | `test_easy` | X-Macro 一行启动默认多级池实例（`mb_easy.c`） | `13 / 13` |
+| **合计** | **10 套全绿** | **0 泄漏 · 0 损坏 · 0 ISR 违规回调** | **`50,616 / 50,616`** |
 
 ---
 

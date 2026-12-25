@@ -87,6 +87,14 @@ if ($Step -in @("1", "2", "3")) {
     Write-Host "[RUN] Executing test_m3_e2e.exe"
     & $OutExe | Out-Host
     exit $LASTEXITCODE
+} elseif ($Step -eq "easy") {
+    $OutExe = Join-Path $BuildDir "test_easy.exe"
+    Write-Host "[BUILD] Compiling test_easy (with src/mb_easy.c)..."
+    & gcc -std=c99 -Wall -Wextra -g $IncFlag @CoreSrc (Join-Path $Root "src/mb_easy.c") (Join-Path $Root "tests/test_easy.c") -o $OutExe
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Write-Host "[RUN] Executing test_easy.exe"
+    & $OutExe | Out-Host
+    exit $LASTEXITCODE
 } else {
     $rc1 = Invoke-BuildAndRun "test_m1" "tests/test_m1.c"
     $rc2 = Invoke-BuildAndRun "test_m2_chain" "tests/test_m2_chain.c"

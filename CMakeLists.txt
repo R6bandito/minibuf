@@ -56,6 +56,10 @@ target_include_directories(test_m3_e2e PRIVATE include)
 target_compile_definitions(test_m3_e2e PRIVATE MB_HOST_SIM_ISR)
 target_compile_options(test_m3_e2e PRIVATE -Wall -Wextra)
 
+add_executable(test_easy tests/test_easy.c src/mb_easy.c)
+target_link_libraries(test_easy PRIVATE minibuf)
+target_compile_options(test_easy PRIVATE -Wall -Wextra)
+
 find_package(Threads REQUIRED)
 add_executable(test_m3_mt tests/test_m3_mt.c
     src/mb_pool.c src/mb_desc.c src/mb_buf.c src/mb_chain.c src/mb_share.c src/mb_access.c src/mb_ext.c)
