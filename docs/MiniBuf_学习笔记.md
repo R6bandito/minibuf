@@ -390,9 +390,10 @@
 | **Phase 3** | `mb_ext.c` (T09) — 外部内存与 ISR 延迟回收 | ✅ 已完成（6/6） | `33 / 33` |
 | **Phase 3** | `test_m3_mt.c` (T08) — 6 线程 + 模拟 ISR 并发压测 | ✅ 已完成 | `17 / 17` |
 | **Phase 3** | `mb_diag.c` (T10) — `stats / check / dump_leaks` | ✅ 已完成（3/3） | `25 / 25` |
-| **Phase 3** | `T12` — 端到端零拷贝 RX/TX 集成演示 | 📋 下一步 | — |
+| **MVP** | `test_m3_e2e.c` (T12) — 端到端零拷贝 RX/TX 集成演示 | ✅ 已完成 | `54 / 54` |
+| **Ports** | `ports/{baremetal,freertos,rtthread}/mb_port.h` 移植模板 | ✅ 已就绪 | — |
 
-> **当前累计：`50,549 passed, 0 failed`（Phase 1 + Phase 2 + T09 + T08 + T10） · `gcc -std=c99 -Wall -Wextra` 0 错误 0 警告 · 全仓代码标准英文注释**
+> **🎉 MiniBuf MVP 全部通关！9 套全绿累计：`50,603 passed, 0 failed` · `gcc -std=c99 -Wall -Wextra` 0 错误 0 警告 · 全仓代码标准英文注释**
 
 ---
 
@@ -409,6 +410,7 @@
 .\build.ps1 diff    # 只跑 Phase 2 压轴差分压测 + 输出 build/diff_trace.json
 .\build.ps1 ext     # 只跑 Phase 3 Step 1 (mb_ext，带模拟 ISR，33/33)
 .\build.ps1 mt      # 只跑 Phase 3 Step 2 (T08，6 线程 + 模拟 ISR，17/17)
-.\build.ps1 diag    # 只跑 Phase 3 Step 3 (T10，mb_diag)
+.\build.ps1 diag    # 只跑 Phase 3 Step 3 (T10，mb_diag，25/25)
+.\build.ps1 e2e     # 只跑 MVP 端到端零拷贝 RX/TX 集成演示 (T12，54/54)
 .\build.ps1         # 全跑 Phase 1 + Phase 2（50,474/50,474）
 ```

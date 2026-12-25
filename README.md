@@ -1,44 +1,99 @@
-# MiniBuf
+<p align="center">
+  <img src="docs/notes_img/blog_cover_minibuf.png" alt="MiniBuf Banner" width="100%" />
+</p>
 
-轻量级、纯静态内存（无 `malloc`）、支持零拷贝的嵌入式 C99 数据缓冲区管理组件。
+<h1 align="center">MiniBuf</h1>
 
-## 核心设计特点
+<p align="center">
+  轻量级、纯静态内存（零 <code>malloc</code>）、支持零拷贝与多段共享的嵌入式 C99 数据缓冲区管理组件
+</p>
 
-- **描述符与 Payload 分离**：描述符独占表示视图（`off` / `len` / `tot_len`），数据块挂引用计数，支持零拷贝共享与写时复制（COW）。
-- **带外 4 字节控制表**：元数据与 Payload 分离存放，不污染 DMA Cache 行，支持 O(1) 地址反查与二次释放检测。
-- **多级固定块池**：编译期静态分配，O(1) 分配与回收，支持保留水位（`reserve`）与 `FALLBACK_UP` 升级策略。
-- **所有权与混合并发**：视图操作无锁，资源池与引用计数由短临界区保护，慢路径回调可通过侵入式回收链延后处理。
+<p align="center">
+  <img src="https://img.shields.io/badge/C-C99-blue.svg" alt="C99" />
+  <img src="https://img.shields.io/badge/malloc-zero-success.svg" alt="Zero malloc" />
+  <img src="https://img.shields.io/badge/tests-50%2C603%20passed-brightgreen.svg" alt="Tests" />
+  <img src="https://img.shields.io/badge/warnings-0-brightgreen.svg" alt="Zero Warnings" />
+</p>
 
-## 设计文档
+---
 
-- [架构设计报告 v0.1](docs/MiniBuf_架构设计_v0.1.md)
-- [需求规格说明 v0.2](docs/needs.md)
-- [架构与内存模型图示 (SVG / PNG / Mermaid)](docs/diagrams/)
+## 核心特性
+
+- **描述符、控制头与数据区分离**：`mb_desc_t`（MCU 16 B / 64 位 PC 24 B）独占表示数据视图（`blk / off / len / next / tot_len / flags / state`），支持多视图零拷贝共享与按需写时复制（COW）。
+- **带外 4 字节控制表**：完整的 `mb_blk_hdr_t`（`src_id / bflags / ref_or_next`）移出 Payload 区，与数据块按数组下标 1:1 对应，彻底消除 DMA / D-Cache 误伤控制头的风险，支持 O(1) 地址反查与双重释放检测。
+- **多级固定块池与双水位**：编译期静态分配、升序选档、O(1) 借还；内置 `reserve`（关键路径保留水位）与 `min_free`（历史最低空闲水位）。
+- **极简混合并发模型**：全库仅 `src/mb_buf.c` 中 **3 个函数**（`mb_alloc / mb_free / mb_seg_dup_raw`）进入短临界区，上层 `chain / share / access` 全程无锁。
+- **外部内存与 ISR 安全延迟回收**：通过 `mb_ext_t`（偏移 0 内嵌 `mb_blk_hdr_t`）零拷贝接入 Flash 常量、SDRAM 或驱动 DMA 环；ISR 释放非中断安全回调时经侵入式 `reclaim_head` 挂链（永不满、不丢项），由任务上下文 `mb_service()` 按预算排空。
+- **零 `malloc` / 零 `printf` 诊断**：提供 `mb_stats()`、`mb_check()`（审计不变式 I1–I7）与回调式 `mb_dump_leaks()`。
+
+---
+
+## 分层架构总览
+
+![MiniBuf 分层架构总览](docs/notes_img/00_architecture_final.png)
+
+---
+
+## 模块一览
+
+| 模块 | 路径 | 职责 |
+|---|---|---|
+| `mb_pool` | `include/mb_pool.h` · `src/mb_pool.c` | 带外固定块池引擎、LIFO 索引链、双水位、索引↔地址 O(1) 互转 |
+| `mb_desc` | `include/mb_desc.h` · `src/mb_desc.c` | 侵入式描述符池、指针范围/对齐校验、非连续状态魔数 |
+| `mb_buf` | `include/mb_buf.h` · `src/mb_buf.c` | 全局私有总控 `g_core`、`alloc / free / push / pull / put / trim / reserve`、无锁写检查、`mb_seg_dup_raw` |
+| `mb_chain` | `include/mb_chain.h` · `src/mb_chain.c` | 事务式 `mb_alloc_chain`、零拷贝 `mb_cat / mb_split`、继承 DMA 的 `mb_prepend` |
+| `mb_share` | `include/mb_share.h` · `src/mb_share.c` | `mb_ref_count`、`mb_clone`、跨段 `mb_slice`、按需 COW `mb_make_writable` |
+| `mb_access` | `include/mb_access.h` · `src/mb_access.c` | 零拷贝 `mb_header_ptr`、`mb_copy_out / copy_in`、`mb_pullup`、`mb_linearize`、`mb_compact_small` |
+| `mb_ext` | `include/mb_ext.h` · `src/mb_ext.c` | 外部内存控制对象池、`mb_attach_ext`、任务上下文限额排空 `mb_service` |
+| `mb_diag` | `include/mb_diag.h` · `src/mb_diag.c` | `mb_stats`、`mb_check`（I1–I7 审计，仅任务上下文）、回调式 `mb_dump_leaks` |
+
+---
+
+## 平台移植模板（`ports/`）
+
+移植到裸机或 RTOS 只需替换一个头文件 **`mb_port.h`**（< 20 行核心宏），详见 [ports/README.md](ports/README.md)：
+
+- **裸机 ARM Cortex-M**：[ports/baremetal/mb_port.h](ports/baremetal/mb_port.h)（`PRIMASK` 嵌套保护 + `__get_IPSR()`）
+- **FreeRTOS（Cortex-M）**：[ports/freertos/mb_port.h](ports/freertos/mb_port.h)（任务/ISR 双分支临界区 + `vTaskNotifyGiveFromISR` 示例）
+- **RT-Thread（Nano / 标准版）**：[ports/rtthread/mb_port.h](ports/rtthread/mb_port.h)（`rt_hw_interrupt_disable/enable` + `rt_sem_release` 示例）
+
+---
 
 ## 目录结构
 
 ```text
 minibuf/
-├── docs/              设计文档与 22 张架构/内存模型图（SVG / PNG / Mermaid）
-├── include/           公共头文件（配置、类型、端口层、池、描述符、缓冲区 API）
-├── src/               核心实现（mb_pool.c / mb_desc.c / mb_buf.c）
-├── tests/             分步单元测试与零拷贝收发模拟 Demo
+├── include/           公共头文件（cfg / types / port / pool / desc / buf / chain / share / access / ext / diag）
+├── src/               核心 C99 实现（全仓标准英文注释，0 编译警告）
+├── ports/             裸机 / FreeRTOS / RT-Thread 开箱即用 mb_port.h 移植模板
+├── tests/             9 套单元、50k 差分压测、6 线程+ISR 压测、端到端零拷贝演示
+├── docs/              架构设计报告、学习笔记、博客初稿、高清图解与交互回放看板
 ├── build.ps1          Windows PowerShell 一键编译与分步测试脚本
 └── CMakeLists.txt     CMake 构建脚本（C99）
 ```
 
+---
+
 ## 快速构建与测试
 
-### Windows PowerShell（需 MinGW `gcc`）
+### Windows PowerShell（MinGW `gcc`）
 
 ```powershell
-# 分步测试
-.\build.ps1 1
-.\build.ps1 2
-.\build.ps1 3
-
-# 运行全部测试
+# 运行 Phase 1 + Phase 2 全量回归（含 50,000 步差分压测）
 .\build.ps1
+
+# 分模块运行
+.\build.ps1 1       # mb_pool
+.\build.ps1 2       # mb_desc
+.\build.ps1 3       # mb_buf
+.\build.ps1 chain   # mb_chain
+.\build.ps1 share   # mb_share
+.\build.ps1 access  # mb_access
+.\build.ps1 diff    # 50,000 步 Oracle 随机差分压测（输出 build/diff_trace.json）
+.\build.ps1 ext     # mb_ext + 模拟 ISR 延迟回收
+.\build.ps1 mt      # 6 线程 + 模拟 ISR 并发压力测试
+.\build.ps1 diag    # mb_diag 统计 / I1-I7 审计 / 故障注入 / 泄漏转储
+.\build.ps1 e2e     # 端到端零拷贝 RX/TX 集成演示
 ```
 
 ### CMake
@@ -47,9 +102,41 @@ minibuf/
 cmake -B build
 cmake --build build
 ./build/test_m1
+./build/test_m3_e2e
 ```
 
-## 当前进度
+---
 
-- **已完成**：总体架构设计文档与图示（v0.1）、里程碑 1 框架代码与分步测试套件。
-- **进行中**：里程碑 1 核心实现（`src/mb_pool.c` → `src/mb_desc.c` → `src/mb_buf.c`）。
+## MVP 测试矩阵（`gcc -std=c99 -Wall -Wextra`，0 错误 0 警告）
+
+| 阶段 | 测试套件 | 验证内容 | 结果 |
+|---|---|---|---|
+| Phase 1 | `test_m1` | `mb_pool` + `mb_desc` + `mb_buf` 基础与收发演示 | `199 / 199` |
+| Phase 2 | `test_m2_chain` | 多段事务分配、拼接、边界/块内拆分、`prepend` | `106 / 106` |
+| Phase 2 | `test_m2_share` | 引用计数、浅克隆/重传、跨段切片、COW | `97 / 97` |
+| Phase 2 | `test_m2_access` | 零拷贝头指针、跨段读写、`pullup / linearize / compact` | `65 / 65` |
+| Phase 2 | `test_m2_diff` | 50,000 步平坦数组 Oracle 随机差分压测（峰值 30 段 / `ref=10`） | `50,007 / 50,007` |
+| Phase 3 | `test_m3_ext` | 外部内存控制池、`attach_ext`、模拟 ISR 延迟回收 | `33 / 33` |
+| Phase 3 | `test_m3_mt` | 6 POSIX 线程 + 模拟 ISR 并发压测（~63k 次操作，0 丢失） | `17 / 17` |
+| Phase 3 | `test_m3_diag` | `mb_stats`、`mb_check`（I1/I2/I4/I7 故障注入）、`mb_dump_leaks` | `25 / 25` |
+| MVP | `test_m3_e2e` | 端到端零拷贝 RX/TX（RAM+Flash 混链）与 OOM 恢复 | `54 / 54` |
+| **合计** | **9 套全绿** | **0 泄漏 · 0 损坏 · 0 ISR 违规回调** | **`50,603 / 50,603`** |
+
+---
+
+## 文档与可视化
+
+- [架构设计报告 v0.1](docs/MiniBuf_架构设计_v0.1.md)
+- [需求规格说明 v0.2](docs/needs.md)
+- [MiniBuf 架构总览与学习笔记（28 张高清图解）](docs/MiniBuf_学习笔记.md)
+- [博客初稿：MiniBuf 总体架构全览](docs/MiniBuf_博客初稿.md)
+- [交互式 50k 差分压测回放看板（下载/本地浏览器打开）](docs/diff_dashboard.html)
+- [原始架构与内存模型图（SVG / PNG / Mermaid）](docs/diagrams/)
+
+![50,000 步差分测试仪表盘](docs/notes_img/25_diff_test_dashboard.png)
+
+## 后续扩展方向（MVP 之后）
+
+- 目标 MCU 真机端口联调与 DWT 最长关中断时间（WCET）实测
+- 真实 DMA Scatter-Gather 描述符环与 D-Cache 维护（`E01`）
+- 按需扩展：多段 `mb_put / mb_trim`、包队列 `nextpkt`（`E05`）、代际句柄（`E04`）、阻塞分配背压（`E02`）

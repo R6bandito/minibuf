@@ -79,6 +79,14 @@ if ($Step -in @("1", "2", "3")) {
     Write-Host "[RUN] Executing test_m3_diag.exe"
     & $OutExe | Out-Host
     exit $LASTEXITCODE
+} elseif ($Step -in @("e2e", "11")) {
+    $OutExe = Join-Path $BuildDir "test_m3_e2e.exe"
+    Write-Host "[BUILD] Compiling test_m3_e2e (with MB_HOST_SIM_ISR)..."
+    & gcc -std=c99 -Wall -Wextra -g -DMB_HOST_SIM_ISR $IncFlag @CoreSrc (Join-Path $Root "tests/test_m3_e2e.c") -o $OutExe
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Write-Host "[RUN] Executing test_m3_e2e.exe"
+    & $OutExe | Out-Host
+    exit $LASTEXITCODE
 } else {
     $rc1 = Invoke-BuildAndRun "test_m1" "tests/test_m1.c"
     $rc2 = Invoke-BuildAndRun "test_m2_chain" "tests/test_m2_chain.c"

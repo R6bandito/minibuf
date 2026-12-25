@@ -30,12 +30,10 @@
 /* Map pool attributes (MB_POOL_ATTR_*) to persistent block flags (MB_BF_*) */
 static uint8_t pool_attr_to_bflags(uint8_t attr) {
     uint8_t bf = 0u;
-    if ((attr & MB_POOL_ATTR_DMA) != 0u) {
+    if ((attr & MB_POOL_ATTR_DMA) != 0u) 
         bf |= MB_BF_DMA;
-    }
-    if ((attr & MB_POOL_ATTR_CACHED) != 0u) {
+    if ((attr & MB_POOL_ATTR_CACHED) != 0u) 
         bf |= MB_BF_CACHED;
-    }
     return bf;
 }
 
@@ -127,23 +125,19 @@ uint16_t mb_pool_blk_index(const mb_pool_cfg_t *cfg, const mb_blk_hdr_t *hdr) {
     uintptr_t p;
     uintptr_t offset;
 
-    if ((cfg == NULL) || (cfg->ctrl == NULL) || (hdr == NULL)) {
+    if ((cfg == NULL) || (cfg->ctrl == NULL) || (hdr == NULL)) 
         return MB_FREE_END;
-    }
 
     /* Use uintptr_t for range/alignment checks to avoid UB on foreign pointers */
     base_addr = (uintptr_t)cfg->ctrl;
     end_addr  = base_addr + (size_t)cfg->count * sizeof(mb_blk_hdr_t);
     p         = (uintptr_t)hdr;
 
-    if ((p < base_addr) || (p >= end_addr)) {
+    if ((p < base_addr) || (p >= end_addr)) 
         return MB_FREE_END;
-    }
-
     offset = p - base_addr;
-    if ((offset % sizeof(mb_blk_hdr_t)) != 0u) {
+    if ((offset % sizeof(mb_blk_hdr_t)) != 0u) 
         return MB_FREE_END;
-    }
     return (uint16_t)(offset / sizeof(mb_blk_hdr_t));
 }
 
