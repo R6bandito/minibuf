@@ -27,6 +27,7 @@ typedef enum {
 #define MB_FREE_END     ((uint16_t)0xFFFFu)
 
 /* Block source IDs (0..N-1 identify built-in fixed-size block pools) */
+#define MB_SRC_INVALID  ((uint8_t)0xFDu) /* Sentinel for missing/corrupted backing block */
 #define MB_SRC_HEAP     ((uint8_t)0xFEu)
 #define MB_SRC_EXT      ((uint8_t)0xFFu)
 

@@ -17,7 +17,8 @@ $CoreSrc = @(
     (Join-Path $Root "src/mb_chain.c"),
     (Join-Path $Root "src/mb_share.c"),
     (Join-Path $Root "src/mb_access.c"),
-    (Join-Path $Root "src/mb_ext.c")
+    (Join-Path $Root "src/mb_ext.c"),
+    (Join-Path $Root "src/mb_diag.c")
 )
 $IncFlag = "-I$(Join-Path $Root 'include')"
 
@@ -68,6 +69,14 @@ if ($Step -in @("1", "2", "3")) {
     & gcc -std=c99 -Wall -Wextra -g -pthread -DMB_HOST_PTHREAD -DMB_HOST_SIM_ISR $IncFlag @CoreSrc (Join-Path $Root "tests/test_m3_mt.c") -o $OutExe
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     Write-Host "[RUN] Executing test_m3_mt.exe"
+    & $OutExe | Out-Host
+    exit $LASTEXITCODE
+} elseif ($Step -in @("diag", "10")) {
+    $OutExe = Join-Path $BuildDir "test_m3_diag.exe"
+    Write-Host "[BUILD] Compiling test_m3_diag (with MB_HOST_SIM_ISR)..."
+    & gcc -std=c99 -Wall -Wextra -g -DMB_HOST_SIM_ISR $IncFlag @CoreSrc (Join-Path $Root "tests/test_m3_diag.c") -o $OutExe
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Write-Host "[RUN] Executing test_m3_diag.exe"
     & $OutExe | Out-Host
     exit $LASTEXITCODE
 } else {
