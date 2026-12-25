@@ -36,6 +36,19 @@ static const mb_pool_cfg_t g_pools[1u] = {
     { g_p0_mem, g_p0_ctrl, 32u, 4u, MB_POOL_ATTR_NORMAL, 0u }
 };
 
+static int g_sim_isr = 0;
+static uint32_t g_notify_calls = 0u;
+static uint32_t g_notify_last_flags = 0u;
+
+int mb_host_in_isr(void) {
+    return g_sim_isr;
+}
+
+static void test_svc_notify(uint32_t svc_flags) {
+    g_notify_calls++;
+    g_notify_last_flags = svc_flags;
+}
+
 static uint32_t g_cb_calls = 0u;
 static void    *g_cb_last_base = NULL;
 static uint16_t g_cb_last_cap  = 0u;
@@ -58,6 +71,10 @@ static mb_err_t init_fixture(void) {
     cfg.desc_count   = 8u;
     cfg.ext_storage  = g_exts;
     cfg.ext_count    = 4u;
+    cfg.svc_notify   = test_svc_notify;
+    g_sim_isr        = 0;
+    g_notify_calls   = 0u;
+    g_notify_last_flags = 0u;
     g_cb_calls       = 0u;
     g_cb_last_base   = NULL;
     g_cb_last_cap    = 0u;
@@ -116,11 +133,57 @@ static void test_ext_attach_and_free(void) {
     }
 }
 
+static void test_ext_isr_deferred_reclaim(void) {
+    uint8_t buf1[16];
+    uint8_t buf2[16];
+    uint8_t buf3[16];
+    mb_desc_t *d1 = NULL;
+    mb_desc_t *d2 = NULL;
+    mb_desc_t *d3 = NULL;
+    const mb_core_t *c;
+    int k1 = 1, k2 = 2, k3 = 3;
+
+    printf(" [Step 7] test_ext_isr_deferred_reclaim\n");
+    CHECK(init_fixture() == MB_OK);
+    c = mb_core_get();
+
+    /* Non-ISR-safe external blocks freed in ISR MUST be deferred to reclaim_head */
+    CHECK(mb_attach_ext(buf1, sizeof(buf1), 0u, sizeof(buf1), MB_BF_DMA, test_free_cb, &k1, &d1) == MB_OK);
+    CHECK(mb_attach_ext(buf2, sizeof(buf2), 0u, sizeof(buf2), MB_BF_DMA, test_free_cb, &k2, &d2) == MB_OK);
+    /* ISR-safe external block freed in ISR MUST execute immediately */
+    CHECK(mb_attach_ext(buf3, sizeof(buf3), 0u, sizeof(buf3),
+                        (uint8_t)(MB_BF_DMA | MB_BF_FREE_ISR_SAFE), test_free_cb, &k3, &d3) == MB_OK);
+
+    g_sim_isr = 1;
+    mb_free(d1);
+    mb_free(d2);
+    CHECK(g_cb_calls == 0u);
+    CHECK(g_notify_calls == 2u);
+    CHECK((c->svc_flags & MB_SVC_RECLAIM_PENDING) != 0u);
+    CHECK(mb_service(0u) == 0u); /* Must refuse to run in ISR */
+
+    mb_free(d3);
+    CHECK(g_cb_calls == 1u && g_cb_last_base == buf3 && g_cb_last_arg == &k3);
+    g_sim_isr = 0;
+
+    /* Drain 1 item at a time in task context */
+    CHECK(mb_service(1u) == 1u);
+    CHECK(g_cb_calls == 2u);
+    CHECK((c->svc_flags & MB_SVC_RECLAIM_PENDING) != 0u);
+    CHECK(mb_service(0u) == 1u);
+    CHECK(g_cb_calls == 3u);
+    CHECK((c->svc_flags & MB_SVC_RECLAIM_PENDING) == 0u);
+    CHECK(c->reclaim_head == NULL);
+    CHECK(c->ext_pool.free_cnt == 4u);
+    CHECK(c->desc_pool.free_cnt == 8u);
+}
+
 int main(void) {
     printf("MiniBuf M3 Step 1 (mb_ext + mb_svc) Test Suite\n");
     printf("=== Running Step 7: mb_ext ===\n");
     test_ext_pool_basic();
     test_ext_attach_and_free();
+    test_ext_isr_deferred_reclaim();
     printf("----------------------------------------\n");
     printf("Summary: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

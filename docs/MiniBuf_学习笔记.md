@@ -1,6 +1,6 @@
 # MiniBuf 架构总览与学习笔记
 
-> **Phase 1 + Phase 2 完整框架梳理版**（附 Phase 3 启动快照），全部配图位于 `docs/notes_img/`（共 **27 张高清 PNG**），另附可交互压测回放看板 [diff_dashboard.html](diff_dashboard.html)。完整原始设计见 [MiniBuf_架构设计_v0.1.md](MiniBuf_架构设计_v0.1.md)。
+> **Phase 1 + Phase 2 完整框架梳理版**（附 Phase 3 T09 通关更新），全部配图位于 `docs/notes_img/`（共 **28 张高清 PNG**），另附可交互压测回放看板 [diff_dashboard.html](diff_dashboard.html)。完整原始设计见 [MiniBuf_架构设计_v0.1.md](MiniBuf_架构设计_v0.1.md)。
 
 ---
 
@@ -322,18 +322,25 @@
 
 ---
 
-## 6. Phase 3 启动快照（`mb_port` · `mb_ext` · `mb_diag`）
+## 6. Phase 3 进展（`mb_port` · `mb_ext` · `mb_diag`）
 
-> Phase 3 要解决的 3 个现实工程问题：**外部内存接入与 ISR 延迟回收（T09）**、**真多线程与中断并发压测（T08）**、**在线诊断与泄漏定位（T10）**。
+> Phase 3 要解决的 3 个现实工程问题：**外部内存接入与 ISR 延迟回收（T09 ✅）**、**真多线程与中断并发压测（T08 ⏳）**、**在线诊断与泄漏定位（T10 📋）**。
 
 1. **`mb_port.h` 移植极简（< 20 行）**：
    - 全库只有 `mb_buf.c` 的 **3 个函数**（`mb_alloc / mb_free / mb_seg_dup_raw`）进微临界区，无嵌套锁、零死锁风险。
    - 移植只需：`MB_CRIT_ENTER/EXIT`（MCU 用 `PRIMASK`/`BASEPRI`，**别用 Mutex**，因为 ISR 会调用 `mb_free`！）+ `MB_IN_ISR()` + 可选 `svc_notify`。
-2. **`mb_ext.c`（T09）— 类比 lwIP `PBUF_ROM` / `PBUF_CUSTOM`**：
-   - `mb_ext_t` 住在内部 RAM，`hdr` 位于**偏移 0**（静态断言锁定），`desc->blk` 统一指向 `&ext->hdr`，上层 `cat/split/clone/slice` **零改动兼容 Flash/SDRAM/DMA 环**。
-   - `ext->link` 互斥两副面孔：空闲时串 `ext_free` 栈；ISR 释放且无 `MB_BF_FREE_ISR_SAFE` 时挂 `reclaim_head`（永不满、不丢项），由任务上下文 `mb_service()` 安全调 `free_fn()`。
-   - `free_fn` 三种模式：`NULL`（Flash 常量）/ `FREE_ISR_SAFE`（ISR 直调）/ 普通回调（任务直调、ISR 延迟）。
-   - **当前进度**：控制对象池 **`4/6` 已通过**（`init / is_valid_ptr / pop / push`，`8 passed, 2 failed`）；剩余 `mb_attach_ext`、`mb_free` 外部回收接线、`mb_service`。
+   - 宿主测试支持 `-DMB_HOST_SIM_ISR` 动态切换模拟中断上下文（生产构建仍为零开销 `(0)`）。
+
+2. **`mb_ext.c`（T09）— 外部内存与 ISR 延迟回收 ✅ `33 passed, 0 failed`（6/6 全部完成）**：
+   ![Phase 3 (T09)：mb_ext 外部内存接入与 ISR 侵入式延迟回收](notes_img/28_mb_ext_deferred_reclaim.png)
+   - **类比 lwIP `PBUF_ROM / PBUF_CUSTOM`**：`mb_ext_t` 住在内部 RAM，`hdr` 位于**偏移 0**（静态断言锁定），`desc->blk` 统一指向 `&ext->hdr`。
+   - **为什么 `mb_push / put / reserve / headroom / tailroom` 一行不用改？** 因为它们统一走 `mb_blk_base()` 与 `mb_blk_cap()`，这两处按 `src_id == MB_SRC_EXT` 直接读 `ext->base / ext->cap`；外部 `cap` 是物理总容量，`off / len` 是初始有效区间（天然拥有 `headroom = off`、`tailroom = cap - off - len`）。
+   - **无自动链式分配**：MiniBuf 不分配外部内存，每块外部内存单独 `mb_attach_ext()`，需要混拼（如 `[RAM 协议头] + [Flash 常量正文]`）时手动 `mb_cat()` 即可，释放时整条链一次 `mb_free(head)` 各自按归属回收。
+   - **`bflags` 白名单过滤**：`& (RO | DMA | CACHED | DEV_OWNED | FREE_ISR_SAFE)` **保留** 5 个用户属性、强清内部生命周期位 `FREE / RECLAIM_PENDING`、再 `|= MB_BF_EXT`。
+   - **`mb_free()` 三路分流 vs `mb_service(max_items)` 分工**：
+     - “直调还是挂队”写在 **`mb_free()`** 中：`free_fn == NULL` 直接还 `ext`；任务上下文或带 `FREE_ISR_SAFE` 时临界区内拷出参数还 `ext`、临界区外直调；ISR 且非 ISR 安全时置 `RECLAIM_PENDING`、经 `ext->link` 头插 `reclaim_head`（**永不满、绝不丢回收**）、出临界区调 `svc_notify()`。
+     - **`mb_service(max_items)`** 不是内部线程，而是由主循环/低优先级任务调用的排空函数（ISR 误调直返 `0`）：`max_items == 0` 全排空，`> 0` 按单次预算分批回收（防慢回调卡死任务/喂狗）；临界区内摘链归还 `ext`、临界区外执行 `free_fn()`（防重入死锁）。
+   - **封装细节**：通过内部访问器 `mb_core_get_mut()` 让 `mb_ext.c` 安全访问 `g_core`，避免把 `g_core` 暴露为全局变量。
 
 ---
 
@@ -367,10 +374,10 @@
 | **Phase 2** | `mb_share.c` (T06) — `ref_count / clone / slice / make_writable` | ✅ 已完成 | `97 / 97` |
 | **Phase 2** | `mb_access.c` (T07) — `header_ptr / copy / pullup / linearize / compact` | ✅ 已完成（6/6） | `65 / 65` |
 | **Phase 2** | `test_m2_diff.c` — 平坦数组 Oracle 随机差分压测（50,000 步） | ✅ 已完成 | `50,007 / 50,007` |
-| **Phase 3** | `mb_ext.c` (T09) — 外部内存与延迟回收 | 🚧 进行中（4/6 池已通） | `8 / 10` |
-| **Phase 3** | `mb_port / mb_diag` (T08/T10) — 多线程压测 · 诊断体检 | 📋 待开始 | — |
+| **Phase 3** | `mb_ext.c` (T09) — 外部内存与 ISR 延迟回收 | ✅ 已完成（6/6） | `33 / 33` |
+| **Phase 3** | `mb_port / mb_diag` (T08/T10) — 多线程压测 · 诊断体检 | 📋 下一步 | — |
 
-> **Phase 1 + Phase 2 全套通关：`50,474 passed, 0 failed` · `gcc -std=c99 -Wall -Wextra` 0 错误 0 警告 · 全仓代码标准英文注释**
+> **当前累计：`50,507 passed, 0 failed`（Phase 1 + Phase 2 + T09） · `gcc -std=c99 -Wall -Wextra` 0 错误 0 警告 · 全仓代码标准英文注释**
 
 ---
 
@@ -385,6 +392,6 @@
 .\build.ps1 share   # 只跑 Phase 2 Step 2 (mb_share)
 .\build.ps1 access  # 只跑 Phase 2 Step 3 (mb_access，65/65)
 .\build.ps1 diff    # 只跑 Phase 2 压轴差分压测 + 输出 build/diff_trace.json
-.\build.ps1 ext     # 只跑 Phase 3 Step 1 (mb_ext，当前 8/10)
+.\build.ps1 ext     # 只跑 Phase 3 Step 1 (mb_ext，带模拟 ISR，33/33)
 .\build.ps1         # 全跑 Phase 1 + Phase 2（50,474/50,474）
 ```

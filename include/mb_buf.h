@@ -42,6 +42,7 @@ typedef struct mb_core {
 /* Initialization and read-only inspection helpers */
 mb_err_t mb_init(const mb_init_cfg_t *cfg);
 const mb_core_t *mb_core_get(void);
+mb_core_t *mb_core_get_mut(void); /* Internal mutable accessor for mb_ext.c / mb_svc.c */
 uint8_t *mb_blk_base(const mb_blk_hdr_t *blk);
 uint16_t mb_blk_cap(const mb_blk_hdr_t *blk);
 

@@ -37,6 +37,16 @@ add_executable(test_m2_diff tests/test_m2_diff.c)
 target_link_libraries(test_m2_diff PRIVATE minibuf)
 target_compile_options(test_m2_diff PRIVATE -Wall -Wextra)
 
-add_executable(test_m3_ext tests/test_m3_ext.c)
-target_link_libraries(test_m3_ext PRIVATE minibuf)
+add_executable(test_m3_ext tests/test_m3_ext.c
+    src/mb_pool.c src/mb_desc.c src/mb_buf.c src/mb_chain.c src/mb_share.c src/mb_access.c src/mb_ext.c)
+target_include_directories(test_m3_ext PRIVATE include)
+target_compile_definitions(test_m3_ext PRIVATE MB_HOST_SIM_ISR)
 target_compile_options(test_m3_ext PRIVATE -Wall -Wextra)
+
+find_package(Threads REQUIRED)
+add_executable(test_m3_mt tests/test_m3_mt.c
+    src/mb_pool.c src/mb_desc.c src/mb_buf.c src/mb_chain.c src/mb_share.c src/mb_access.c src/mb_ext.c)
+target_include_directories(test_m3_mt PRIVATE include)
+target_compile_definitions(test_m3_mt PRIVATE MB_HOST_PTHREAD MB_HOST_SIM_ISR)
+target_compile_options(test_m3_mt PRIVATE -Wall -Wextra)
+target_link_libraries(test_m3_mt PRIVATE Threads::Threads)

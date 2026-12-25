@@ -50,8 +50,7 @@ mb_err_t  mb_ext_pool_push(mb_ext_pool_t *pool, mb_ext_t *ext);
  * - Allowed bflags subset: MB_BF_RO | MB_BF_DMA | MB_BF_CACHED | MB_BF_DEV_OWNED | MB_BF_FREE_ISR_SAFE.
  */
 mb_err_t mb_attach_ext(void *base, uint16_t cap, uint16_t off, uint16_t len,
-                       uint8_t bflags, mb_ext_free_fn_t free_fn, void *free_arg,
-                       mb_desc_t **out);
+                       uint8_t bflags, mb_ext_free_fn_t free_fn, void *free_arg, mb_desc_t **out);
 
 /*
  * Drain deferred external reclaim requests in task context.

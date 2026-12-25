@@ -119,47 +119,98 @@ mb_err_t mb_ext_pool_push(mb_ext_pool_t *pool, mb_ext_t *ext) {
 }
 
 mb_err_t mb_attach_ext(void *base, uint16_t cap, uint16_t off, uint16_t len,
-                       uint8_t bflags, mb_ext_free_fn_t free_fn, void *free_arg,
-                       mb_desc_t **out) {
-    /*
-     * TODO [T09.5] Wrap external storage (base, cap) as a MiniBuf HEAD descriptor.
-     *
-     * Steps:
-     * 1. Clear *out if non-NULL; validate core initialized, out != NULL, (cap == 0 || base != NULL).
-     * 2. Bounds check: ((uint32_t)off + (uint32_t)len) <= (uint32_t)cap (else MB_E_RANGE).
-     * 3. Mask bflags with whitelist (MB_BF_RO | MB_BF_DMA | MB_BF_CACHED | MB_BF_DEV_OWNED | MB_BF_FREE_ISR_SAFE)
-     *    and force MB_BF_EXT.
-     * 4. Inside one short critical section, pop BOTH desc and ext (rollback cleanly if either fails!).
-     * 5. Outside critical section, fill ext (base/cap/free_fn/free_arg) and desc (HEAD, OWNED, tot_len=len).
-     * 6. Set *out = desc and return MB_OK.
-     */
-    (void)base;
-    (void)cap;
-    (void)off;
-    (void)len;
-    (void)bflags;
-    (void)free_fn;
-    (void)free_arg;
+                       uint8_t bflags, mb_ext_free_fn_t free_fn, void *free_arg, mb_desc_t **out) {
+    mb_core_t *core = mb_core_get_mut();
+    mb_crit_state_t cs;
+    mb_desc_t *d;
+    mb_ext_t *ext;
+    uint8_t clean_flags;
+
     if (out != NULL)
         *out = NULL;
-    return MB_E_INVAL;
+    if (!core->initialized || (out == NULL) || ((cap > 0u) && (base == NULL)))
+        return MB_E_INVAL;
+    if (((uint32_t)off + (uint32_t)len) > (uint32_t)cap)
+        return MB_E_RANGE;
+
+    /* Strip disallowed bits (FREE / RECLAIM_PENDING) and force MB_BF_EXT */
+    clean_flags = (uint8_t)(bflags & (MB_BF_RO | MB_BF_DMA | MB_BF_CACHED |
+                                      MB_BF_DEV_OWNED | MB_BF_FREE_ISR_SAFE));
+    clean_flags |= MB_BF_EXT;
+
+    MB_CRIT_ENTER(cs);
+    d = mb_desc_pool_pop(&core->desc_pool);
+    if (d == NULL) {
+        MB_CRIT_EXIT(cs);
+        return MB_E_NODESC;
+    }
+    ext = mb_ext_pool_pop(&core->ext_pool);
+    if (ext == NULL) {
+        (void)mb_desc_pool_push(&core->desc_pool, d); /* Atomic rollback */
+        MB_CRIT_EXIT(cs);
+        return MB_E_NOMEM;
+    }
+    MB_CRIT_EXIT(cs);
+
+    ext->hdr.src_id      = MB_SRC_EXT;
+    ext->hdr.bflags      = clean_flags;
+    ext->hdr.ref_or_next = 1u;
+    ext->base            = (uint8_t *)base;
+    ext->cap             = cap;
+    ext->free_fn         = free_fn;
+    ext->free_arg        = free_arg;
+    ext->link            = NULL;
+
+    d->next    = NULL;
+    d->blk     = &ext->hdr;
+    d->off     = off;
+    d->len     = len;
+    d->tot_len = len;
+    d->flags   = MB_DF_HEAD;
+    d->state   = MB_STATE_OWNED;
+
+    *out = d;
+    return MB_OK;
 }
 
 uint16_t mb_service(uint16_t max_items) {
-    /*
-     * TODO [T09.6] Drain deferred external reclaim items in task context.
-     *
-     * Steps:
-     * 1. If MB_IN_ISR(), return 0u immediately (never run deferred callbacks in ISR).
-     * 2. Loop up to max_items (0 = unlimited):
-     *    - Enter critical section, pop one mb_ext_t from core->reclaim_head
-     *      (clear MB_SVC_RECLAIM_PENDING if list becomes empty), exit critical section.
-     *    - If NULL, stop.
-     *    - Copy free_fn/free_arg/base/cap locally, return mb_ext_t to ext_pool inside a
-     *      short critical section (or after callback), and invoke free_fn(base, cap, free_arg)
-     *      OUTSIDE the critical section!
-     * 3. Return count of reclaimed objects.
-     */
-    (void)max_items;
-    return 0u;
+    mb_core_t *core = mb_core_get_mut();
+    uint16_t drained = 0u;
+
+    if (!core->initialized || MB_IN_ISR())
+        return 0u;  /* Never execute deferred callbacks in ISR context */
+
+    while ((max_items == 0u) || (drained < max_items)) {
+        mb_ext_t *ext;
+        mb_ext_free_fn_t fn = NULL;
+        uint8_t *base = NULL;
+        uint16_t cap = 0u;
+        void *arg = NULL;
+        mb_crit_state_t cs;
+
+        MB_CRIT_ENTER(cs);
+        ext = core->reclaim_head;
+        if (ext == NULL) {
+            core->svc_flags &= ~MB_SVC_RECLAIM_PENDING;
+            MB_CRIT_EXIT(cs);
+            break;
+        }
+        core->reclaim_head = ext->link;
+        ext->link = NULL;
+        if (core->reclaim_head == NULL)
+            core->svc_flags &= ~MB_SVC_RECLAIM_PENDING;
+
+        /* Copy callback context and recycle mb_ext_t before releasing critical section */
+        fn   = ext->free_fn;
+        base = ext->base;
+        cap  = ext->cap;
+        arg  = ext->free_arg;
+        (void)mb_ext_pool_push(&core->ext_pool, ext);
+        MB_CRIT_EXIT(cs);
+
+        if (fn != NULL)
+            fn(base, cap, arg);
+        drained++;
+    }
+    return drained;
 }

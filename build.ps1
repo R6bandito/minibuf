@@ -55,8 +55,21 @@ if ($Step -in @("1", "2", "3")) {
     $rc = Invoke-BuildAndRun "test_m2_diff" "tests/test_m2_diff.c" $Trace
     exit $rc
 } elseif ($Step -in @("ext", "8")) {
-    $rc = Invoke-BuildAndRun "test_m3_ext" "tests/test_m3_ext.c"
-    exit $rc
+    $OutExe = Join-Path $BuildDir "test_m3_ext.exe"
+    Write-Host "[BUILD] Compiling test_m3_ext (with MB_HOST_SIM_ISR)..."
+    & gcc -std=c99 -Wall -Wextra -g -DMB_HOST_SIM_ISR $IncFlag @CoreSrc (Join-Path $Root "tests/test_m3_ext.c") -o $OutExe
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Write-Host "[RUN] Executing test_m3_ext.exe"
+    & $OutExe | Out-Host
+    exit $LASTEXITCODE
+} elseif ($Step -in @("mt", "9")) {
+    $OutExe = Join-Path $BuildDir "test_m3_mt.exe"
+    Write-Host "[BUILD] Compiling test_m3_mt (with MB_HOST_PTHREAD + MB_HOST_SIM_ISR)..."
+    & gcc -std=c99 -Wall -Wextra -g -pthread -DMB_HOST_PTHREAD -DMB_HOST_SIM_ISR $IncFlag @CoreSrc (Join-Path $Root "tests/test_m3_mt.c") -o $OutExe
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Write-Host "[RUN] Executing test_m3_mt.exe"
+    & $OutExe | Out-Host
+    exit $LASTEXITCODE
 } else {
     $rc1 = Invoke-BuildAndRun "test_m1" "tests/test_m1.c"
     $rc2 = Invoke-BuildAndRun "test_m2_chain" "tests/test_m2_chain.c"

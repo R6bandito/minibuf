@@ -87,6 +87,11 @@ const mb_core_t *mb_core_get(void) {
     return &g_core;
 }
 
+/* Internal mutable accessor shared strictly with mb_ext.c (avoids exposing g_core globally) */
+mb_core_t *mb_core_get_mut(void) {
+    return &g_core;
+}
+
 /* Compute payload base address from a block control header */
 uint8_t *mb_blk_base(const mb_blk_hdr_t *blk) {
     if (!g_core.initialized || (blk == NULL))
@@ -204,22 +209,56 @@ void mb_free(mb_desc_t *head) {
     while (seg != NULL) {   /* Free per segment with bounded critical section per iteration */
         mb_desc_t *next = seg->next;
         mb_blk_hdr_t *blk = seg->blk;
+        mb_ext_free_fn_t ext_fn = NULL;
+        uint8_t *ext_base = NULL;
+        uint16_t ext_cap = 0u;
+        void *ext_arg = NULL;
+        mb_svc_notify_t notify = NULL;
+        uint32_t notify_flags = 0u;
         mb_crit_state_t cs;
+
         MB_CRIT_ENTER(cs);
         if ((blk != NULL) && (blk->src_id < g_core.npools)) {
             if (blk->ref_or_next > 0u) {    /* Decrement refcount; reclaim block only when it hits 0 */
                 blk->ref_or_next--;
-                if (blk->ref_or_next == 0u) 
+                if (blk->ref_or_next == 0u)
                     (void)mb_pool_free_blk(&g_core.pools[blk->src_id], &g_core.pool_rts[blk->src_id], blk);
             } else {
                 mb_report_err(MB_E_STATE, blk, "mb_free_ref0");
             }
         } else if ((blk != NULL) && (blk->src_id == MB_SRC_EXT)) {
-            /* TODO [T09]: decrement ref; on 0, invoke free_fn immediately or defer via reclaim_head */
-            mb_report_err(MB_E_STATE, blk, "mb_free_ext_todo");
+            mb_ext_t *ext = (mb_ext_t *)blk;
+            if (blk->ref_or_next > 0u) {
+                blk->ref_or_next--;
+                if (blk->ref_or_next == 0u) {
+                    if ((ext->free_fn == NULL) || !MB_IN_ISR() || ((blk->bflags & MB_BF_FREE_ISR_SAFE) != 0u)) {
+                        ext_fn   = ext->free_fn;
+                        ext_base = ext->base;
+                        ext_cap  = ext->cap;
+                        ext_arg  = ext->free_arg;
+                        (void)mb_ext_pool_push(&g_core.ext_pool, ext);
+                    } else {
+                        /* Defer non-ISR-safe callback via intrusive reclaim_head (never overflows) */
+                        blk->bflags        |= MB_BF_RECLAIM_PENDING;
+                        ext->link           = g_core.reclaim_head;
+                        g_core.reclaim_head = ext;
+                        g_core.svc_flags   |= MB_SVC_RECLAIM_PENDING;
+                        notify              = g_core.svc_notify;
+                        notify_flags        = g_core.svc_flags;
+                    }
+                }
+            } else {
+                mb_report_err(MB_E_STATE, blk, "mb_free_ext_ref0");
+            }
         }
         (void)mb_desc_pool_push(&g_core.desc_pool, seg);    /* Return descriptor to free list */
         MB_CRIT_EXIT(cs);
+
+        /* Run external release callback and service wakeup strictly outside critical section */
+        if (ext_fn != NULL)
+            ext_fn(ext_base, ext_cap, ext_arg);
+        if (notify != NULL)
+            notify(notify_flags);
         seg = next;
     }
 }
