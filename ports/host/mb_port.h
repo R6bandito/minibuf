@@ -4,9 +4,13 @@
 #include "mb_types.h"
 
 /*
- * Platform port abstraction layer (L0).
- * Milestone 1 uses no-op single-threaded critical section stubs on host PC;
- * Milestone 3 replaces them with pthread mutexes or MCU PRIMASK/BASEPRI.
+ * Host PC platform port stub (L0) for unit, differential, and pthread stress tests.
+ * Defaults to single-threaded no-op critical sections; opt in with:
+ *   -DMB_HOST_PTHREAD  for POSIX mutex critical sections
+ *   -DMB_HOST_SIM_ISR  for simulated ISR context switching
+ *
+ * For real MCUs, point your include path (-I) to ports/baremetal, ports/freertos,
+ * or ports/rtthread instead of ports/host.
  */
 
 typedef uint32_t mb_crit_state_t;

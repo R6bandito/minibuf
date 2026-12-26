@@ -11,7 +11,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/C-C99-blue.svg" alt="C99" />
   <img src="https://img.shields.io/badge/malloc-zero-success.svg" alt="Zero malloc" />
-  <img src="https://img.shields.io/badge/tests-50%2C616%20passed-brightgreen.svg" alt="Tests" />
+  <img src="https://img.shields.io/badge/tests-50%2C626%20passed-brightgreen.svg" alt="Tests" />
   <img src="https://img.shields.io/badge/warnings-0-brightgreen.svg" alt="Zero Warnings" />
 </p>
 
@@ -51,11 +51,15 @@
 
 ## 平台移植模板（`ports/`）
 
-移植到裸机或 RTOS 只需替换一个头文件 **`mb_port.h`**（< 20 行核心宏），详见 [ports/README.md](ports/README.md)：
+移植到裸机或 RTOS 只需通过 `-Iports/<平台> -Iinclude` 选择对应的 **`mb_port.h`**（< 20 行核心宏），**无需修改或删除任何源码文件**，详见 [ports/README.md](ports/README.md)：
 
+- **宿主 PC 单测（默认）**：[ports/host/mb_port.h](ports/host/mb_port.h)（无操作桩，支持 `-DMB_HOST_PTHREAD` / `-DMB_HOST_SIM_ISR`）
 - **裸机 ARM Cortex-M**：[ports/baremetal/mb_port.h](ports/baremetal/mb_port.h)（`PRIMASK` 嵌套保护 + `__get_IPSR()`）
 - **FreeRTOS（Cortex-M）**：[ports/freertos/mb_port.h](ports/freertos/mb_port.h)（任务/ISR 双分支临界区 + `vTaskNotifyGiveFromISR` 示例）
 - **RT-Thread（Nano / 标准版）**：[ports/rtthread/mb_port.h](ports/rtthread/mb_port.h)（`rt_hw_interrupt_disable/enable` + `rt_sem_release` 示例）
+
+> [!TIP]
+> 默认宿主桩不再放在 `include/` 中，彻底避免 `#include "mb_port.h"` 的同目录优先搜索陷阱，也防止真机工程漏配移植层时静默编入空临界区。
 
 ---
 
@@ -73,15 +77,16 @@
 > [!IMPORTANT]
 > **必须按 `blk_size` 从小到大（升序）填写！** 例如 `64 → 256 → 1536`。`mb_alloc()` 按表顺序从头扫描匹配首个装得下的池；如果把大池排在小池前面（如 `256 → 64`），初始化时会直接返回 **`MB_E_INVAL`**。
 
-随后编入 `src/mb_easy.c`，在启动处调用一行即可：
+随后编入 `src/mb_easy.c`，在启动处只需包含总头文件 **`minibuf.h`** 并调用一行：
 
 ```c
-#include "mb_easy.h"
+#include "minibuf.h"
 
 MB_INIT_DEFAULT(); /* 等价于 mb_init_default(NULL, NULL) */
 ```
 
 - 自动生成 32 B 对齐的 Payload 缓冲、带外 4 B `ctrl[]`、`rt`、Flash `const` 配置表、描述符池与外部控制对象池，且自动保证 `src_id == index`；
+- 在 Cortex-M7 等带 D-Cache 的 MCU 上，推荐添加编译选项 **`-DMB_DMA_CACHE_LINE=32`**：`mb_init()` / `mb_check()` 会强制校验每个 `MB_POOL_ATTR_DMA` 池的 `base` 与 `blk_size` 均按 32 B 对齐，避免相邻 DMA 块共用 Cache 行；
 - 在 STM32H7 等多内存域 MCU 上，可覆写 `MB_MEM_ATTR_POOL_MEM` / `MB_MEM_ATTR_CTRL` 指定 `.dma_ram` / `.dtcm`；
 - 需要多实例或完全自定义布局时，依然可以直接调用底层 `mb_init(&cfg)`。
 
@@ -91,9 +96,9 @@ MB_INIT_DEFAULT(); /* 等价于 mb_init_default(NULL, NULL) */
 
 ```text
 minibuf/
-├── include/           公共头文件（cfg / types / port / pool / desc / buf / chain / share / access / ext / diag）
+├── include/           公共头文件（统一总入口 minibuf.h + 各模块 .h）
 ├── src/               核心 C99 实现（全仓标准英文注释，0 编译警告）
-├── ports/             裸机 / FreeRTOS / RT-Thread 开箱即用 mb_port.h 移植模板
+├── ports/             host / 裸机 / FreeRTOS / RT-Thread 开箱即用 mb_port.h 移植模板
 ├── tests/             9 套单元、50k 差分压测、6 线程+ISR 压测、端到端零拷贝演示
 ├── docs/              架构设计报告、学习笔记、博客初稿、高清图解与交互回放看板
 ├── build.ps1          Windows PowerShell 一键编译与分步测试脚本

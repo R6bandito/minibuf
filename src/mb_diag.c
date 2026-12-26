@@ -217,6 +217,16 @@ mb_err_t mb_check(mb_check_report_t *report) {
         uint16_t free_walk = 0u;
         uint16_t active_blks = 0u;
 
+#if (MB_DMA_CACHE_LINE > 0u)
+        if ((pc->attr & MB_POOL_ATTR_DMA) != 0u) {
+            uintptr_t mask = (uintptr_t)((uint32_t)MB_DMA_CACHE_LINE - 1u);
+            if ((((uintptr_t)pc->base & mask) != 0u) || (((uintptr_t)pc->blk_size & mask) != 0u)) {
+                res = set_report(report, MB_E_INVAL, 1u, pc, "dma_pool_unaligned");
+                goto out;
+            }
+        }
+#endif
+
         while (idx != MB_FREE_END) {
             if (++free_walk > pc->count) {
                 res = set_report(report, MB_E_STATE, 7u, pr, "pool_free_cycle");

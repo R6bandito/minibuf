@@ -37,12 +37,24 @@ static uint8_t pool_attr_to_bflags(uint8_t attr) {
     return bf;
 }
 
+MB_STATIC_ASSERT(((MB_DMA_CACHE_LINE) == 0u) ||
+                 (((MB_DMA_CACHE_LINE) & ((MB_DMA_CACHE_LINE) - 1u)) == 0u),
+                 dma_cache_line_pow2);
+
 mb_err_t mb_pool_init(const mb_pool_cfg_t *cfg, mb_pool_rt_t *rt, uint16_t reserve) {
     uint8_t static_bf;
     uint16_t i;
     if ((cfg == NULL) || (rt == NULL) || (cfg->base == NULL) || (cfg->ctrl == NULL) || (cfg->blk_size == 0u) ||
             (cfg->count == 0u) || (cfg->count >= MB_FREE_END) || (reserve > cfg->count)) 
         return MB_E_INVAL;
+
+#if (MB_DMA_CACHE_LINE > 0u)
+    if ((cfg->attr & MB_POOL_ATTR_DMA) != 0u) {
+        uintptr_t mask = (uintptr_t)((uint32_t)MB_DMA_CACHE_LINE - 1u);
+        if ((((uintptr_t)cfg->base & mask) != 0u) || (((uintptr_t)cfg->blk_size & mask) != 0u))
+            return MB_E_INVAL;
+    }
+#endif
 
     static_bf = pool_attr_to_bflags(cfg->attr);     /* Persistent block attribute flags */
 

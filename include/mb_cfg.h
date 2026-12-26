@@ -2,8 +2,8 @@
 #define MB_CFG_H
 
 /*
- * MiniBuf compile-time configuration (Milestone 1 defaults).
- * Values may be tuned during MCU porting once design questions Q1-Q15 are finalized.
+ * MiniBuf compile-time configuration defaults.
+ * Override any macro via compiler flags (-D...) or a pre-included config header.
  */
 
 #ifndef MB_CHECK_LEVEL
@@ -14,6 +14,16 @@
 #ifndef MB_MAX_POOLS
 /* Maximum number of fixed-size block pool tiers (1..8) */
 #define MB_MAX_POOLS 8u
+#endif
+
+#ifndef MB_DMA_CACHE_LINE
+/*
+ * Cache-line alignment (bytes, 0 or power of 2) enforced on MB_POOL_ATTR_DMA pools
+ * during mb_pool_init() and mb_check(). Set to 32u (e.g. Cortex-M7) or 64u on cached
+ * DMA targets so adjacent DMA blocks never share a cache line; keep 0u on uncached
+ * MCUs or host PC unit tests.
+ */
+#define MB_DMA_CACHE_LINE 0u
 #endif
 
 /* C99 compile-time assertion macro (does not rely on C11 _Static_assert) */
