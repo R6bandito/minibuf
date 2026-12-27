@@ -57,6 +57,7 @@
 - **裸机 ARM Cortex-M**：[ports/baremetal/mb_port.h](ports/baremetal/mb_port.h)（`PRIMASK` 嵌套保护 + `__get_IPSR()`）
 - **FreeRTOS（Cortex-M）**：[ports/freertos/mb_port.h](ports/freertos/mb_port.h)（任务/ISR 双分支临界区 + `vTaskNotifyGiveFromISR` 示例）
 - **RT-Thread（Nano / 标准版）**：[ports/rtthread/mb_port.h](ports/rtthread/mb_port.h)（`rt_hw_interrupt_disable/enable` + `rt_sem_release` 示例）
+- **自定义新平台骨架**：[include/mb_port_template.h](include/mb_port_template.h)（参考 LVGL `lv_conf_template.h` 模式，带 `#error` 防误编保护）
 
 > [!TIP]
 > 默认宿主桩不再放在 `include/` 中，彻底避免 `#include "mb_port.h"` 的同目录优先搜索陷阱，也防止真机工程漏配移植层时静默编入空临界区。

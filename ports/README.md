@@ -19,6 +19,7 @@
 直接二选一：
 1. **推荐（零修改源码）**：在编译选项中加入 `-Iports/freertos -Iinclude`（或 `baremetal` / `rtthread` / `host`）；CMake 用户可传 `-DMB_PORT_DIR=ports/freertos`。
 2. **拷贝法（IDE 不方便改路径时）**：将目标模板的 `mb_port.h` 复制到你工程自己的配置头目录中。
+3. **自定义新平台（空白契约骨架）**：复制 [../include/mb_port_template.h](../include/mb_port_template.h) 到工程配置目录并改名为 `mb_port.h`，删掉 `#error` 行后按注释填空即可。
 
 ## 上真机必看的 3 个避坑提醒
 

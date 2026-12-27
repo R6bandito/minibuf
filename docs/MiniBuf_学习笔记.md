@@ -391,9 +391,11 @@
 | **Phase 3** | `test_m3_mt.c` (T08) — 6 线程 + 模拟 ISR 并发压测 | ✅ 已完成 | `17 / 17` |
 | **Phase 3** | `mb_diag.c` (T10) — `stats / check / dump_leaks` | ✅ 已完成（3/3） | `25 / 25` |
 | **MVP** | `test_m3_e2e.c` (T12) — 端到端零拷贝 RX/TX 集成演示 | ✅ 已完成 | `54 / 54` |
-| **Ports** | `ports/{baremetal,freertos,rtthread}/mb_port.h` 移植模板 | ✅ 已就绪 | — |
+| **Easy** | `mb_easy.c` / `mb_pools_def.h` — X-Macro 一行启动 | ✅ 已完成 | `13 / 13` |
+| **MCU DX** | `minibuf.h` · `MB_DMA_CACHE_LINE` · `ports/host/mb_port.h` | ✅ 已完成 | `10 / 10` |
+| **Ports** | `ports/{host,baremetal,freertos,rtthread}/mb_port.h` 移植模板 | ✅ 已就绪 | — |
 
-> **🎉 MiniBuf MVP 全部通关！9 套全绿累计：`50,603 passed, 0 failed` · `gcc -std=c99 -Wall -Wextra` 0 错误 0 警告 · 全仓代码标准英文注释**
+> **🎉 MiniBuf 全部通关！11 套全绿累计：`50,626 passed, 0 failed` · `gcc -std=c99 -Wall -Wextra` 0 错误 0 警告 · 全仓代码标准英文注释**
 
 ---
 
@@ -412,5 +414,28 @@
 .\build.ps1 mt      # 只跑 Phase 3 Step 2 (T08，6 线程 + 模拟 ISR，17/17)
 .\build.ps1 diag    # 只跑 Phase 3 Step 3 (T10，mb_diag，25/25)
 .\build.ps1 e2e     # 只跑 MVP 端到端零拷贝 RX/TX 集成演示 (T12，54/54)
+.\build.ps1 easy    # 只跑 X-Macro 一行启动测试 (mb_easy，13/13)
+.\build.ps1 dma     # 只跑 DMA Cache 行对齐 + minibuf.h 测试 (MB_DMA_CACHE_LINE=32，10/10)
 .\build.ps1         # 全跑 Phase 1 + Phase 2（50,474/50,474）
 ```
+
+---
+
+## 10. MCU 易用性优化与多内存域取舍记录
+
+### 10.1 已落地优化（Commit `e3d71d4`）
+
+- **统一总入口头文件 `include/minibuf.h`**：一把导出全部公共模块（含 `mb_easy.h`），日常接入只需 `#include "minibuf.h"` + `MB_INIT_DEFAULT()`。
+- **DMA Cache 行对齐校验 `MB_DMA_CACHE_LINE`**：在 `include/mb_cfg.h` 新增编译期宏（默认 `0u`，Cortex-M7 等带 D-Cache 平台传 `-DMB_DMA_CACHE_LINE=32`）。`src/mb_pool.c` 做了 2 的幂静态断言，并在 `mb_pool_init()` 与 `mb_diag.c` 的 `mb_check()`（`invariant_id = 1u`, `"dma_pool_unaligned"`）中校验每个 `MB_POOL_ATTR_DMA` 池的 `base` 与 `blk_size` 均对齐，防止相邻 DMA 块共用同一条 Cache 行。
+- **修复 `mb_port.h` 同目录优先搜索陷阱**：将宿主桩移至 `ports/host/mb_port.h` 并删除原 `include/mb_port.h`，同步在 `CMakeLists.txt` 增加 `MB_PORT_DIR`（默认 `ports/host`）。切平台只需改 `-Iports/<平台> -Iinclude`，且真机漏配移植层会在编译期直接报错，不会静默编入空临界区。
+
+### 10.2 待按需评估：`MB_MEM_ATTR_POOL_MEM` 单一内存段宏的取舍
+
+目前 `include/mb_pools_def.h` 中所有池的 Payload 数组（无论 `MB_POOL_ATTR_NORMAL` 还是 `MB_POOL_ATTR_DMA`）共用同一个 `MB_MEM_ATTR_POOL_MEM` 宏。
+
+- **是否有功能 Bug**：**没有**。只要把 `MB_MEM_ATTR_POOL_MEM` 放在 DMA 可访问的 SRAM（如 STM32F1/F4、或 H7 的 AXI SRAM）中，全部池均能正常运作。
+- **什么时候会变成限制**（典型如 STM32H7、i.MX RT 等多内存域 MCU）：
+  - 若误放到 `.dtcm` → **会出问题**：`MB_POOL_ATTR_DMA` 池也跟着进 DTCM，DMA 访问不到会直接失败；
+  - 若放到 MPU 配成 Non-Cacheable 的 `.dma_ram` → **能跑**，但纯 CPU 的 `NORMAL` 小池会占用宝贵的 Non-Cacheable DMA 区，且错失 DTCM 零等待速度。
+- **当前决策**：暂不拆分 `NORMAL` / `DMA` 两个宏，避免过早增加 `mb_pools_def.h` 的配置复杂度；真遇到 H7 上 DMA 区吃紧时，再按 `attr` 分流或直接走底层 `mb_init(&cfg)` 手动挂数组。
+- **编译器对齐语法备忘**：GCC / Clang / Keil AC6 均支持 `__attribute__((aligned(32)))`；仅老版本 Keil AC5 或 IAR 需要额外适配 `__align(32)` / `#pragma data_alignment=32`。
