@@ -66,6 +66,11 @@ uint16_t  mb_tailroom(const mb_desc_t *seg);
 mb_err_t mb_push(mb_desc_t *buf, uint16_t n, uint8_t **out_data);
 mb_err_t mb_pull(mb_desc_t *buf, uint16_t n);
 mb_err_t mb_put(mb_desc_t *buf, uint16_t n, uint8_t **out_tail);
+/*
+ * Shrink a single-segment HEAD to new_len (0..len), even if shared or read-only.
+ * NULL, non-HEAD and multi-segment inputs return MB_E_INVAL before length checks.
+ * Growing a single segment returns MB_E_RANGE. Errors leave the view unchanged.
+ */
 mb_err_t mb_trim(mb_desc_t *buf, uint16_t new_len);
 mb_err_t mb_reserve(mb_desc_t *buf, uint16_t n);
 

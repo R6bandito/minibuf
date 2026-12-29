@@ -363,9 +363,9 @@ mb_err_t mb_put(mb_desc_t *buf, uint16_t n, uint8_t **out_tail) {
     return MB_OK;
 }
 
-/* Truncate buffer length (shrink view; safe even on shared or read-only views) */
+/* Shrink only a single-segment view, including shared or read-only views. */
 mb_err_t mb_trim(mb_desc_t *buf, uint16_t new_len) {
-    if ((buf == NULL) || ((buf->flags & MB_DF_HEAD) == 0u)) 
+    if ((buf == NULL) || ((buf->flags & MB_DF_HEAD) == 0u) || (buf->next != NULL))
         return MB_E_INVAL;
     if (new_len > buf->tot_len) 
         return MB_E_RANGE;

@@ -3,6 +3,8 @@
 
 #include "mb_buf.h"
 #include "mb_chain.h"
+#include "mb_share.h"
+#include "mb_diag.h"
 
 /*
  * MiniBuf Phase 2 Step 1 (mb_chain) Test Suite
@@ -300,6 +302,57 @@ static void test_chain_prepend(void) {
     check_all_freed();
 }
 
+static void test_trim_single_segment_only(void) {
+    static const uint16_t lengths[] = { 12u, 6u, 0u, 8u, 16u, 17u };
+    mb_desc_t *head = NULL, *tail = NULL, *ro = NULL;
+    uint8_t *first, *second;
+    size_t i;
+
+    printf(" [Step 4] test_trim_single_segment_only\n");
+    CHECK(init_fixture() == MB_OK);
+    /* The first 8 bytes end exactly at the block boundary (24 + 8 = 32). */
+    CHECK(mb_alloc(8u, 24u, MB_ALLOC_NONE, &head) == MB_OK);
+    CHECK(mb_alloc(8u, 2u, MB_ALLOC_NONE, &tail) == MB_OK);
+    CHECK(mb_cat(head, tail) == MB_OK);
+    if (head == NULL || tail == NULL)
+        return;
+    fill_chain_seq(head, 0x40u);
+    first = mb_data(head);
+    second = mb_data(tail);
+    CHECK(mb_trim(NULL, 0u) == MB_E_INVAL);
+    CHECK(mb_trim(tail, 0u) == MB_E_INVAL);
+    for (i = 0u; i < sizeof(lengths) / sizeof(lengths[0]); i++) {
+        CHECK(mb_trim(head, lengths[i]) == MB_E_INVAL);
+        CHECK(head->next == tail && tail->next == NULL);
+        CHECK(head->off == 24u && head->len == 8u && head->tot_len == 16u);
+        CHECK(tail->off == 2u && tail->len == 8u && tail->tot_len == 0u);
+        CHECK(mb_data(head) == first && mb_data(tail) == second);
+        CHECK(mb_ref_count(head) == 1u && mb_ref_count(tail) == 1u);
+        CHECK(check_seq(first, 8u, 0x40u) && check_seq(second, 8u, 0x48u));
+        CHECK(mb_check(NULL) == MB_OK);
+    }
+    mb_free(head);
+    check_all_freed();
+
+    /* A shared, read-only single-segment view may still shrink independently. */
+    CHECK(mb_alloc(8u, 4u, MB_ALLOC_NONE, &head) == MB_OK);
+    fill_chain_seq(head, 0x20u);
+    CHECK(mb_clone(head, MB_DF_VIEW_RO, &ro) == MB_OK);
+    if (ro != NULL) {
+        CHECK(mb_trim(ro, 8u) == MB_OK);
+        CHECK(mb_trim(ro, 9u) == MB_E_RANGE);
+        CHECK(ro->len == 8u && ro->tot_len == 8u);
+        CHECK(mb_trim(ro, 0u) == MB_OK);
+        CHECK(ro->len == 0u && ro->tot_len == 0u && ro->off == 4u);
+        CHECK(ro->blk == head->blk && mb_ref_count(head) == 2u);
+        CHECK(head->len == 8u && head->tot_len == 8u && check_seq(mb_data(head), 8u, 0x20u));
+        CHECK(mb_check(NULL) == MB_OK);
+        mb_free(ro);
+    }
+    mb_free(head);
+    check_all_freed();
+}
+
 int main(void) {
     printf("MiniBuf M2 Step 1 (mb_chain) Test Suite\n");
     printf("=== Running Step 4: mb_chain ===\n");
@@ -309,6 +362,7 @@ int main(void) {
     test_chain_split_boundary();
     test_chain_split_midblock();
     test_chain_prepend();
+    test_trim_single_segment_only();
     printf("----------------------------------------\n");
     printf("Summary: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
