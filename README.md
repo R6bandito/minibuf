@@ -17,6 +17,24 @@
 
 ---
 
+## 快速开始 · 三个可运行示例
+
+在仓库根目录执行（Linux、CMake 3.16+、C99、pthread）：
+
+```sh
+cmake -S . -B build
+cmake --build build --target example_baremetal example_rtos_queue example_dma_rx
+./build/example_baremetal
+./build/example_rtos_queue
+./build/example_dma_rx
+```
+
+- [裸机主循环](examples/baremetal.c)用默认静态池写入、读回并释放一条传感器数据。
+- [任务队列](examples/rtos_queue.c)在两个宿主线程间传递缓冲区指针，演示队满丢弃与等待空位。
+- [模拟 DMA RX](examples/dma_rx.c)直接读取环形槽内的切片，最后一个视图释放后才回收槽位。
+
+[独立 GCC 命令、预期输出与上板移植说明](examples/README.md)
+
 ## 核心特性
 
 - **描述符、控制头与数据区分离**：`mb_desc_t`（MCU 16 B / 64 位 PC 24 B）独占表示数据视图（`blk / off / len / next / tot_len / flags / state`），支持多视图零拷贝共享与按需写时复制（COW）。
@@ -100,6 +118,7 @@ minibuf/
 ├── include/           公共头文件（统一总入口 minibuf.h + 各模块 .h）
 ├── src/               核心 C99 实现（全仓标准英文注释，0 编译警告）
 ├── ports/             host / 裸机 / FreeRTOS / RT-Thread 开箱即用 mb_port.h 移植模板
+├── examples/          裸机读写、任务队列与模拟 DMA RX
 ├── tests/             11 套测试，含 50k 差分、6 线程与模拟 ISR、端到端收发
 ├── docs/              架构设计报告、学习笔记、博客初稿、高清图解与交互回放看板
 ├── build.ps1          Windows PowerShell 一键编译与分步测试脚本
