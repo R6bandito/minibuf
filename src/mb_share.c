@@ -134,40 +134,72 @@ mb_err_t mb_slice(const mb_desc_t *buf, uint16_t off, uint16_t len, uint8_t view
 }
 
 mb_err_t mb_make_writable(mb_desc_t *buf) {
-    mb_desc_t *seg;
+    mb_desc_t *seg, *tmp;
+    mb_desc_t *pending = NULL;
+    mb_desc_t **link = &pending;
+    uint16_t skip = 0u, pending_len = 0u;
+    mb_err_t err = MB_OK;
+
     if ((buf == NULL) || ((buf->flags & MB_DF_HEAD) == 0u) || (buf->state != MB_STATE_OWNED))
         return MB_E_INVAL;
 
+    /* Prepare private copies without touching the input or dropping any refs. */
     for (seg = buf; seg != NULL; seg = seg->next) {
         uint8_t alloc_flags = MB_ALLOC_NONE;
-        mb_desc_t *tmp = NULL;
-        mb_blk_hdr_t *old_blk;
-        mb_err_t err;
-
-        if (mb_is_writable(seg))    /* Already exclusively writable: zero copy */
+        if (mb_is_writable(seg)) {
+            skip++;
             continue;
-        if (seg->blk == NULL)
-            return MB_E_INVAL;
-        if ((seg->blk->bflags & MB_BF_DEV_OWNED) != 0u)
-            return MB_E_BUSY;
+        }
+        if (seg->blk == NULL) {
+            err = MB_E_INVAL;
+            break;
+        }
+        if ((seg->blk->bflags & MB_BF_DEV_OWNED) != 0u) {
+            err = MB_E_BUSY;
+            break;
+        }
         if ((seg->blk->bflags & MB_BF_DMA) != 0u)
-            alloc_flags |= MB_ALLOC_DMA;    /* Inherit DMA capability from original block */
+            alloc_flags |= MB_ALLOC_DMA;
 
         err = mb_alloc(seg->len, seg->off, alloc_flags, &tmp);
         if (err != MB_OK)
-            return err;
+            break;
         if (seg->len > 0u)
             memcpy(mb_data(tmp), mb_data(seg), seg->len);
 
-        /* Swap backing blocks and let mb_free(tmp) drop old_blk ref and release tmp */
-        old_blk     = seg->blk;
-        seg->blk    = tmp->blk;
-        seg->flags &= (uint8_t)~MB_DF_VIEW_RO;
-        tmp->blk    = old_blk;
-        tmp->flags |= MB_DF_HEAD;
-        tmp->state  = MB_STATE_OWNED;
-        tmp->next   = NULL;
-        mb_free(tmp);
+        /* Private non-HEADs have no total length. Record how many unchanged
+         * descriptors precede this target since the last copy (or chain start).
+         * The descriptor pool count bounds each gap to uint16_t. */
+        tmp->flags &= (uint8_t)~MB_DF_HEAD;
+        tmp->tot_len = skip;
+        skip = 0u;
+        pending_len = (uint16_t)(pending_len + tmp->len);
+        *link = tmp;
+        link = &tmp->next;
     }
-    return MB_OK;
+
+    if (pending == NULL)
+        return err;
+
+    if (err == MB_OK) {
+        /* Commit without allocation, callbacks or rechecking shared refs. */
+        seg = buf;
+        for (tmp = pending; tmp != NULL; tmp = tmp->next) {
+            mb_blk_hdr_t *old_blk;
+            for (skip = 0u; skip < tmp->tot_len; skip++)
+                seg = seg->next;
+            old_blk = seg->blk;
+            seg->blk = tmp->blk;
+            seg->flags &= (uint8_t)~MB_DF_VIEW_RO;
+            tmp->blk = old_blk;
+            seg = seg->next;
+        }
+    }
+
+    /* Free the new copies on failure, or the old refs after ALL swaps.
+     * External release callbacks can now observe only the committed chain. */
+    pending->tot_len = pending_len;
+    pending->flags |= MB_DF_HEAD;
+    mb_free(pending);
+    return err;
 }

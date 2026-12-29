@@ -4,6 +4,7 @@
 #include "mb_buf.h"
 #include "mb_chain.h"
 #include "mb_share.h"
+#include "mb_diag.h"
 
 /*
  * MiniBuf Phase 2 Step 2 (mb_share) Test Suite.
@@ -32,6 +33,7 @@ static uint8_t      g_p1_mem[4u * 64u];
 static mb_blk_hdr_t g_p1_ctrl[4u];
 static mb_pool_rt_t g_rts[2u];
 static mb_desc_t    g_descs[12u];
+static mb_ext_t     g_ext[1u];
 
 static const mb_pool_cfg_t g_pools[2u] = {
     { g_p0_mem, g_p0_ctrl, 32u, 4u, MB_POOL_ATTR_NORMAL, 0u },
@@ -47,6 +49,8 @@ static mb_err_t init_fixture(void) {
     cfg.npools        = 2u;
     cfg.desc_storage  = g_descs;
     cfg.desc_count    = 12u;
+    cfg.ext_storage   = g_ext;
+    cfg.ext_count     = 1u;
     cfg.on_error      = NULL;
     return mb_init(&cfg);
 }
@@ -297,6 +301,153 @@ static void test_share_cow_make_writable(void) {
     check_all_freed();
 }
 
+/* Two RO segments need two copies. Leave room for only the first one. */
+static void test_cow_rollback(mb_err_t expected) {
+    mb_desc_t *a = NULL, *b = NULL, *view = NULL, *tail, *held = NULL;
+    mb_desc_t *extra[3] = { NULL, NULL, NULL };
+    const mb_core_t *core = mb_core_get();
+    uint16_t blocks, descs, refs;
+    uint8_t flat[16];
+    unsigned i;
+
+    printf(" [Step 5] test_cow_rollback (%d)\n", (int)expected);
+    CHECK(init_fixture() == MB_OK);
+    CHECK(mb_alloc(8u, 4u, MB_ALLOC_NONE, &a) == MB_OK);
+    CHECK(mb_alloc(8u, 2u, MB_ALLOC_NONE, &b) == MB_OK);
+    CHECK(mb_cat(a, b) == MB_OK);
+    fill_chain_seq(a, 0x20u);
+    CHECK(mb_clone(a, MB_DF_VIEW_RO, &view) == MB_OK);
+    if (view == NULL || view->next == NULL)
+        return;
+    tail = view->next;
+    if (expected == MB_E_NODESC) {
+        for (i = 0u; i < 3u; i++)
+            CHECK(mb_clone(a, 0u, &extra[i]) == MB_OK);
+        CHECK(mb_alloc(8u, 0u, MB_ALLOC_DMA, &held) == MB_OK);
+        CHECK(core->desc_pool.free_cnt == 1u);
+    } else if (expected == MB_E_NOMEM) {
+        CHECK(mb_alloc(8u, 0u, MB_ALLOC_NONE, &held) == MB_OK);
+        CHECK(g_rts[0].free_cnt == 1u);
+    } else {
+        b->blk->bflags |= MB_BF_DEV_OWNED;
+    }
+    blocks = g_rts[0].free_cnt;
+    descs = core->desc_pool.free_cnt;
+    refs = mb_ref_count(a);
+    CHECK(mb_make_writable(view) == expected);
+    CHECK(g_rts[0].free_cnt == blocks && core->desc_pool.free_cnt == descs);
+    if (expected != MB_E_BUSY)
+        CHECK(g_rts[0].min_free < blocks);  /* First copy really was allocated. */
+    CHECK(view->blk == a->blk && tail->blk == b->blk);
+    CHECK(mb_ref_count(a) == refs && mb_ref_count(b) == refs);
+    CHECK(view->flags == (MB_DF_HEAD | MB_DF_VIEW_RO) && tail->flags == MB_DF_VIEW_RO);
+    CHECK(view->off == 4u && view->len == 8u && view->tot_len == 16u);
+    CHECK(tail->off == 2u && tail->len == 8u && tail->tot_len == 0u);
+    CHECK(view->next == tail && tail->next == NULL);
+    if (expected == MB_E_BUSY)
+        b->blk->bflags &= (uint8_t)~MB_BF_DEV_OWNED;
+    CHECK(read_chain_all(view, flat, sizeof(flat)) == sizeof(flat));
+    CHECK(check_seq(flat, sizeof(flat), 0x20u));
+    CHECK(mb_check(NULL) == MB_OK);
+
+    mb_free(held);
+    CHECK(mb_make_writable(view) == MB_OK);
+    CHECK(mb_is_writable(view) && mb_is_writable(tail));
+    CHECK(view->blk != a->blk && tail->blk != b->blk);
+    CHECK(view->off == 4u && tail->off == 2u && view->next == tail);
+    CHECK(mb_ref_count(a) == refs - 1u && mb_ref_count(b) == refs - 1u);
+    CHECK(read_chain_all(view, flat, sizeof(flat)) == sizeof(flat));
+    CHECK(check_seq(flat, sizeof(flat), 0x20u));
+    CHECK(mb_make_writable(view) == MB_OK);  /* Already writable, no free blocks. */
+    mb_data(view)[0] = 0xffu;
+    CHECK(read_chain_all(a, flat, sizeof(flat)) == sizeof(flat));
+    CHECK(check_seq(flat, sizeof(flat), 0x20u));
+    for (i = 0u; i < 3u; i++)
+        mb_free(extra[i]);
+    mb_free(view);
+    mb_free(a);
+    check_all_freed();
+}
+
+typedef struct {
+    mb_desc_t *head;
+    unsigned calls;
+} cow_observer_t;
+
+static void observe_cow_release(void *base, uint16_t cap, void *arg) {
+    cow_observer_t *obs = (cow_observer_t *)arg;
+    const mb_desc_t *seg;
+    obs->calls++;
+    for (seg = obs->head; seg != NULL; seg = seg->next)
+        CHECK(mb_is_writable(seg));
+    memset(base, 0xff, cap);
+}
+
+static void test_cow_external_release(void) {
+    uint8_t data[8] = { 0x42u };
+    cow_observer_t obs = { NULL, 0u };
+    mb_desc_t *mid = NULL, *tail = NULL, *peer = NULL, *held = NULL;
+    mb_blk_hdr_t *unchanged;
+
+    printf(" [Step 5] test_cow_external_release\n");
+    CHECK(init_fixture() == MB_OK);
+    CHECK(mb_attach_ext(data, sizeof(data), 0u, sizeof(data), MB_BF_RO,
+                        observe_cow_release, &obs, &obs.head) == MB_OK);
+    CHECK(mb_alloc(8u, 0u, MB_ALLOC_NONE, &mid) == MB_OK);
+    CHECK(mb_alloc(8u, 0u, MB_ALLOC_NONE, &tail) == MB_OK);
+    CHECK(mb_clone(tail, 0u, &peer) == MB_OK);
+    CHECK(mb_cat(obs.head, mid) == MB_OK);
+    CHECK(mb_cat(obs.head, tail) == MB_OK);
+    CHECK(mb_alloc(8u, 0u, MB_ALLOC_NONE, &held) == MB_OK);
+    if (obs.head == NULL || mid == NULL || tail == NULL || peer == NULL)
+        return;
+    unchanged = mid->blk;
+    CHECK(mb_make_writable(obs.head) == MB_E_NOMEM);
+    CHECK(obs.calls == 0u && mb_data(obs.head) == data && data[0] == 0x42u);
+    CHECK(mid->blk == unchanged && tail->blk == peer->blk);
+    mb_free(held);
+    CHECK(mb_make_writable(obs.head) == MB_OK);
+    CHECK(obs.calls == 1u && data[0] == 0xffu && mb_data(obs.head)[0] == 0x42u);
+    CHECK(obs.head->next == mid && mid->next == tail && mid->blk == unchanged);
+    CHECK(tail->blk != peer->blk && mb_ref_count(peer) == 1u);
+    CHECK(mb_check(NULL) == MB_OK);
+    mb_free(obs.head);
+    mb_free(peer);
+    CHECK(mb_core_get()->ext_pool.free_cnt == 1u);
+    check_all_freed();
+}
+
+/* Three segments alias one block. Fail after two copies, then retry. */
+static void test_cow_split_block(void) {
+    mb_desc_t *a = NULL, *b = NULL, *c = NULL, *held = NULL;
+    uint8_t flat[24];
+
+    printf(" [Step 5] test_cow_split_block\n");
+    CHECK(init_fixture() == MB_OK);
+    CHECK(mb_alloc(24u, 0u, MB_ALLOC_NONE, &a) == MB_OK);
+    fill_chain_seq(a, 0x30u);
+    CHECK(mb_split(a, 8u, &b) == MB_OK);
+    CHECK(mb_split(b, 8u, &c) == MB_OK);
+    CHECK(mb_cat(a, b) == MB_OK);
+    CHECK(mb_cat(a, c) == MB_OK);
+    if (a == NULL || b == NULL || c == NULL)
+        return;
+    CHECK(mb_alloc(8u, 0u, MB_ALLOC_NONE, &held) == MB_OK);
+    CHECK(mb_make_writable(a) == MB_E_NOMEM);
+    CHECK(g_rts[0].free_cnt == 2u && mb_core_get()->desc_pool.free_cnt == 8u);
+    CHECK(a->blk == b->blk && b->blk == c->blk && mb_ref_count(a) == 3u);
+    CHECK(mb_check(NULL) == MB_OK);
+    mb_free(held);
+    CHECK(mb_make_writable(a) == MB_OK);
+    CHECK(mb_is_writable(a) && mb_is_writable(b) && mb_is_writable(c));
+    CHECK(a->next == b && b->next == c && b->off == 8u && c->off == 16u);
+    CHECK(read_chain_all(a, flat, sizeof(flat)) == sizeof(flat));
+    CHECK(check_seq(flat, sizeof(flat), 0x30u));
+    CHECK(mb_check(NULL) == MB_OK);
+    mb_free(a);
+    check_all_freed();
+}
+
 int main(void) {
     printf("MiniBuf M2 Step 2 (mb_share) Test Suite\n");
     printf("=== Running Step 5: mb_share ===\n");
@@ -305,6 +456,11 @@ int main(void) {
     test_share_clone_view_ro_and_rollback();
     test_share_slice();
     test_share_cow_make_writable();
+    test_cow_rollback(MB_E_NOMEM);
+    test_cow_rollback(MB_E_NODESC);
+    test_cow_rollback(MB_E_BUSY);
+    test_cow_external_release();
+    test_cow_split_block();
     printf("----------------------------------------\n");
     printf("Summary: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

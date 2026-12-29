@@ -148,7 +148,7 @@ cmake --build build
 |---|---|---|---|
 | Phase 1 | `test_m1` | `mb_pool` + `mb_desc` + `mb_buf` 基础与收发演示 | `199 / 199` |
 | Phase 2 | `test_m2_chain` | 多段事务分配、拼接、边界/块内拆分、`prepend` | `106 / 106` |
-| Phase 2 | `test_m2_share` | 引用计数、浅克隆/重传、跨段切片、COW | `97 / 97` |
+| Phase 2 | `test_m2_share` | 引用计数、浅克隆/重传、跨段切片、[COW 提交与回滚](docs/cow-transaction.md) | `236 / 236` |
 | Phase 2 | `test_m2_access` | 零拷贝头指针、跨段读写、`pullup / linearize / compact` | `65 / 65` |
 | Phase 2 | `test_m2_diff` | 50,000 步平坦数组 Oracle 随机差分压测（峰值 30 段 / `ref=10`） | `50,007 / 50,007` |
 | Phase 3 | `test_m3_ext` | 外部内存控制池、`attach_ext`、模拟 ISR 延迟回收 | `33 / 33` |
@@ -157,7 +157,7 @@ cmake --build build
 | MVP | `test_m3_e2e` | 端到端零拷贝 RX/TX（RAM+Flash 混链）与 OOM 恢复 | `54 / 54` |
 | Easy | `test_easy` | X-Macro 一行启动默认多级池实例（`mb_easy.c`） | `13 / 13` |
 | DMA | `test_dma_align` | DMA 池对齐与配置检查 | `10 / 10` |
-| **合计** | **11 套通过** | **宿主机回归** | **`50,628 / 50,628`** |
+| **合计** | **11 套通过** | **宿主机回归** | **`50,767 / 50,767`** |
 
 ---
 

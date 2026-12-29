@@ -39,13 +39,16 @@ mb_err_t mb_slice(const mb_desc_t *buf, uint16_t off, uint16_t len, uint8_t view
 
 /*
  * Copy-On-Write (COW): ensure every segment in buf is exclusively writable.
- * - Segments already writable (ref==1, non-RO, non-VIEW_RO, non-DEV_OWNED) are untouched.
- * - For each shared or read-only segment (not DEV_OWNED):
- *     * Allocates a new block preserving off/headroom and inheriting MB_BF_DMA.
- *     * Copies the segment's valid bytes (seg->len) into the new block.
- *     * Decrements the old block's refcount (reclaiming it if ref hits 0).
- *     * Clears MB_DF_VIEW_RO on that segment and swaps seg->blk to the new block.
- * - Fails with MB_E_BUSY if any segment is currently DEV_OWNED.
+ * - The caller must exclusively own the HEAD chain throughout this call.
+ * - Already writable segments are untouched. Each shared or read-only segment
+ *   needs one temporary descriptor and one new block, all held until commit.
+ *   Copies preserve valid bytes, offsets and DMA capability.
+ * - On success, installs all copies and clears their MB_DF_VIEW_RO flags before
+ *   dropping old references (which can trigger external release callbacks).
+ * - On error (e.g. MB_E_NOMEM, MB_E_NODESC or MB_E_BUSY for DEV_OWNED), releases
+ *   all staged copies. No changes to the input chain, payload, block bindings
+ *   or its references. Pool watermarks and failure counters can still change.
+ * - This is failure atomicity, not synchronization for concurrent chain access.
  */
 mb_err_t mb_make_writable(mb_desc_t *buf);
 
