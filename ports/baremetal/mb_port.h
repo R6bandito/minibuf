@@ -21,7 +21,7 @@
 typedef uint32_t mb_crit_state_t;
 
 /*
- * Enter a short critical section (protects ONLY mb_alloc / mb_free / mb_seg_dup_raw).
+ * Protect shared metadata, including pool selection, reclamation and diagnostics.
  * Safe in both main-loop and ISR contexts; preserves outer interrupt-disabled state.
  */
 #define MB_CRIT_ENTER(state)           \

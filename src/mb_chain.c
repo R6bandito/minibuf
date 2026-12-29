@@ -58,9 +58,14 @@ uint16_t mb_seg_count(const mb_desc_t *buf) {
 
 /* Find the largest currently available block size matching alloc_flags (DMA / reserve) */
 static uint16_t find_max_avail_blk_size(const mb_core_t *core, uint8_t alloc_flags) {
+    mb_crit_state_t cs;
     uint16_t best = 0u;
     uint8_t i;
     bool critical = ((alloc_flags & MB_ALLOC_PRIO_CRITICAL) != 0u);
+
+    /* Snapshot only the tiers. mb_alloc() rechecks availability under its
+     * own critical section, so do not hold this one across allocation. */
+    MB_CRIT_ENTER(cs);
     for (i = 0u; i < core->npools; i++) {
         const mb_pool_cfg_t *pc = &core->pools[i];
         const mb_pool_rt_t  *rt = &core->pool_rts[i];
@@ -73,6 +78,7 @@ static uint16_t find_max_avail_blk_size(const mb_core_t *core, uint8_t alloc_fla
         if (pc->blk_size > best)
             best = pc->blk_size;
     }
+    MB_CRIT_EXIT(cs);
     return best;
 }
 

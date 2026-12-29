@@ -22,7 +22,7 @@
 typedef rt_base_t mb_crit_state_t;
 
 /*
- * Enter/exit a short critical section (protects ONLY mb_alloc / mb_free / mb_seg_dup_raw).
+ * Protect shared metadata, including pool selection, reclamation and diagnostics.
  * Safe in both thread and ISR contexts; preserves prior interrupt mask on exit.
  */
 #define MB_CRIT_ENTER(state)                        \

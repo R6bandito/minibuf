@@ -11,7 +11,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/C-C99-blue.svg" alt="C99" />
   <img src="https://img.shields.io/badge/malloc-zero-success.svg" alt="Zero malloc" />
-  <img src="https://img.shields.io/badge/tests-50%2C626%20passed-brightgreen.svg" alt="Tests" />
+  <img src="https://img.shields.io/badge/tests-50%2C628%20passed-brightgreen.svg" alt="Tests" />
   <img src="https://img.shields.io/badge/warnings-0-brightgreen.svg" alt="Zero Warnings" />
 </p>
 
@@ -22,7 +22,7 @@
 - **描述符、控制头与数据区分离**：`mb_desc_t`（MCU 16 B / 64 位 PC 24 B）独占表示数据视图（`blk / off / len / next / tot_len / flags / state`），支持多视图零拷贝共享与按需写时复制（COW）。
 - **带外 4 字节控制表**：完整的 `mb_blk_hdr_t`（`src_id / bflags / ref_or_next`）移出 Payload 区，与数据块按数组下标 1:1 对应，彻底消除 DMA / D-Cache 误伤控制头的风险，支持 O(1) 地址反查与双重释放检测。
 - **多级固定块池与双水位**：编译期静态分配、升序选档、O(1) 借还；内置 `reserve`（关键路径保留水位）与 `min_free`（历史最低空闲水位）。
-- **极简混合并发模型**：全库仅 `src/mb_buf.c` 中 **3 个函数**（`mb_alloc / mb_free / mb_seg_dup_raw`）进入短临界区，上层 `chain / share / access` 全程无锁。
+- **混合并发模型**：调用者独占描述符链。池分配、链式选档、引用增减、外部回收和诊断通过端口临界区访问共享元数据。详见[并发修复说明](docs/concurrency-fix.md)。
 - **外部内存与 ISR 安全延迟回收**：通过 `mb_ext_t`（偏移 0 内嵌 `mb_blk_hdr_t`）零拷贝接入 Flash 常量、SDRAM 或驱动 DMA 环；ISR 释放非中断安全回调时经侵入式 `reclaim_head` 挂链（永不满、不丢项），由任务上下文 `mb_service()` 按预算排空。
 - **零 `malloc` / 零 `printf` 诊断**：提供 `mb_stats()`、`mb_check()`（审计不变式 I1–I7）与回调式 `mb_dump_leaks()`。
 
@@ -100,7 +100,7 @@ minibuf/
 ├── include/           公共头文件（统一总入口 minibuf.h + 各模块 .h）
 ├── src/               核心 C99 实现（全仓标准英文注释，0 编译警告）
 ├── ports/             host / 裸机 / FreeRTOS / RT-Thread 开箱即用 mb_port.h 移植模板
-├── tests/             9 套单元、50k 差分压测、6 线程+ISR 压测、端到端零拷贝演示
+├── tests/             11 套测试，含 50k 差分、6 线程与模拟 ISR、端到端收发
 ├── docs/              架构设计报告、学习笔记、博客初稿、高清图解与交互回放看板
 ├── build.ps1          Windows PowerShell 一键编译与分步测试脚本
 └── CMakeLists.txt     CMake 构建脚本（C99）
@@ -152,11 +152,12 @@ cmake --build build
 | Phase 2 | `test_m2_access` | 零拷贝头指针、跨段读写、`pullup / linearize / compact` | `65 / 65` |
 | Phase 2 | `test_m2_diff` | 50,000 步平坦数组 Oracle 随机差分压测（峰值 30 段 / `ref=10`） | `50,007 / 50,007` |
 | Phase 3 | `test_m3_ext` | 外部内存控制池、`attach_ext`、模拟 ISR 延迟回收 | `33 / 33` |
-| Phase 3 | `test_m3_mt` | 6 POSIX 线程 + 模拟 ISR 并发压测（~63k 次操作，0 丢失） | `17 / 17` |
+| Phase 3 | `test_m3_mt` | 6 POSIX 线程 + 模拟 ISR，检查多段分配与延迟回收 | `19 / 19` |
 | Phase 3 | `test_m3_diag` | `mb_stats`、`mb_check`（I1/I2/I4/I7 故障注入）、`mb_dump_leaks` | `25 / 25` |
 | MVP | `test_m3_e2e` | 端到端零拷贝 RX/TX（RAM+Flash 混链）与 OOM 恢复 | `54 / 54` |
 | Easy | `test_easy` | X-Macro 一行启动默认多级池实例（`mb_easy.c`） | `13 / 13` |
-| **合计** | **10 套全绿** | **0 泄漏 · 0 损坏 · 0 ISR 违规回调** | **`50,616 / 50,616`** |
+| DMA | `test_dma_align` | DMA 池对齐与配置检查 | `10 / 10` |
+| **合计** | **11 套通过** | **宿主机回归** | **`50,628 / 50,628`** |
 
 ---
 

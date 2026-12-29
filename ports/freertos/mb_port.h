@@ -36,7 +36,7 @@ typedef UBaseType_t mb_crit_state_t;
 
 /*
  * Unified Task + ISR safe critical section.
- * Protects ONLY the 3 micro-critical sections inside mb_buf.c (mb_alloc / mb_free / mb_seg_dup_raw).
+ * Protect shared metadata, including pool selection, reclamation and diagnostics.
  */
 #define MB_CRIT_ENTER(state)                              \
     do {                                                  \

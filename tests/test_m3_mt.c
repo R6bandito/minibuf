@@ -12,8 +12,7 @@
  * MiniBuf Phase 3 Step 2 (T08): Multi-threaded + Simulated-ISR Stress Test.
  *
  * Exercises true concurrent access across 6 POSIX threads sharing one static
- * MiniBuf instance protected solely by the 3 micro-critical sections in mb_buf.c
- * (via pthread_mutex_t):
+ * MiniBuf instance using the host port critical sections (pthread_mutex_t):
  *   - 2 workers: alloc / alloc_chain / clone / slice / COW make_writable / free
  *   - 2 workers: alloc / cat / split / prepend / pullup / linearize / compact_small / free
  *   - 1 simulated ISR thread (__thread t_in_isr = 1): attach non-ISR-safe ext & free
@@ -76,7 +75,8 @@ static uint8_t         g_ext_mem[EXT_COUNT][EXT_BUF_SZ];
 static uint8_t         g_ext_used[EXT_COUNT];
 static pthread_mutex_t g_ext_mtx = PTHREAD_MUTEX_INITIALIZER;
 
-static volatile int    g_isr_done          = 0;
+static int             g_isr_done          = 0; /* Protected by g_stat_mtx */
+static uint32_t        g_multiseg[2]; /* One writer per slot, checked after join */
 static uint32_t        g_ext_alloc_cnt     = 0u;
 static uint32_t        g_ext_free_cnt      = 0u;
 static uint32_t        g_isr_cb_violations = 0u;
@@ -198,6 +198,10 @@ static void *worker_share_cow(void *arg) {
         if (err != MB_OK)
             continue;
 
+        /* A request larger than every tier forces the free_cnt scan while
+         * the other workers repeatedly pop and return blocks. */
+        if (sz > P2_SIZE && a->next != NULL)
+            g_multiseg[id]++;
         fill_pattern(tmp, sz, seed);
         if (mb_copy_in(a, 0u, sz, tmp) != MB_OK)
             add_corrupt();
@@ -330,7 +334,9 @@ static void *worker_isr_ext(void *arg) {
     }
     t_in_isr = 0;
     add_ops(ok_ops);
+    pthread_mutex_lock(&g_stat_mtx);
     g_isr_done = 1;
+    pthread_mutex_unlock(&g_stat_mtx);
     return NULL;
 }
 
@@ -338,15 +344,17 @@ static void *worker_isr_ext(void *arg) {
 static void *worker_service_task(void *arg) {
     (void)arg;
     t_in_isr = 0;
-    while (!g_isr_done) {
+    for (;;) {
         uint16_t n = mb_service(8u);
-        if (n > 0u) {
-            pthread_mutex_lock(&g_stat_mtx);
-            g_svc_drained += n;
-            pthread_mutex_unlock(&g_stat_mtx);
-        } else {
+        int done;
+        pthread_mutex_lock(&g_stat_mtx);
+        g_svc_drained += n;
+        done = g_isr_done;
+        pthread_mutex_unlock(&g_stat_mtx);
+        if (done)
+            break; /* main drains any remaining items after joining */
+        if (n == 0u)
             sched_yield();
-        }
     }
     return NULL;
 }
@@ -406,6 +414,8 @@ int main(void) {
            (unsigned)c->desc_pool.free_cnt,   (unsigned)DESC_COUNT, (unsigned)c->desc_pool.min_free,
            (unsigned)c->ext_pool.free_cnt,    (unsigned)EXT_COUNT,  (unsigned)c->ext_pool.min_free);
 
+    CHECK(g_multiseg[0] > 0u && g_multiseg[1] > 0u);
+    CHECK(g_notify_cnt > 0u && g_svc_drained == g_notify_cnt);
     CHECK(g_data_corrupt == 0u);
     CHECK(g_isr_cb_violations == 0u);
     CHECK(g_ext_alloc_cnt == g_ext_free_cnt);
