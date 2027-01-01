@@ -14,7 +14,7 @@
 
 /* Auto-generated pool IDs matching MB_POOL_LIST(X) order (guaranteed src_id == index) */
 enum {
-#define MB_X_ENUM(name, blk_size, count, reserve, attr) MB_POOL_ID_##name,
+#define MB_X_ENUM(name, blk_size, count, reserve, attr, mem_attr) MB_POOL_ID_##name,
     MB_POOL_LIST(MB_X_ENUM)
 #undef MB_X_ENUM
     MB_CFG_NPOOLS

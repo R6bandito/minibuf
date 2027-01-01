@@ -16,6 +16,7 @@
  *   - mb_cat()          Zero-copy append tail onto head (consumes tail on MB_OK only).
  *   - mb_split()        Split head at offset at into two independent HEAD chains.
  *   - mb_prepend()      Zero-copy fallback for failed mb_push() by linking a new head block.
+ *   - mb_append()       Always allocate a new block and link it after the chain tail.
  *
  * Key invariants & design notes:
  *   - Only the HEAD segment sets MB_DF_HEAD and maintains tot_len; continuation segments
@@ -267,5 +268,41 @@ mb_err_t mb_prepend(mb_desc_t **pbuf, uint16_t n, uint8_t **out_hdr) {
 
     if (out_hdr != NULL)
         *out_hdr = mb_data(h);
+    return MB_OK;
+}
+
+/* Always allocate a new block (off = 0) and link it after the chain tail */
+mb_err_t mb_append(mb_desc_t *head, uint16_t n, uint8_t **out_tail) {
+    mb_desc_t *last;
+    mb_desc_t *t = NULL;
+    mb_err_t err;
+    uint8_t alloc_flags = MB_ALLOC_NONE;
+
+    if (out_tail != NULL)
+        *out_tail = NULL;
+    if ((head == NULL) || ((head->flags & MB_DF_HEAD) == 0u) || (head->state != MB_STATE_OWNED))
+        return MB_E_INVAL;
+    if (((uint32_t)head->tot_len + (uint32_t)n) > 0xFFFFu)
+        return MB_E_OVERFLOW;
+    if (n == 0u)
+        return MB_OK;
+
+    last = head;
+    while (last->next != NULL)
+        last = last->next;
+
+    if ((last->blk != NULL) && ((last->blk->bflags & MB_BF_DMA) != 0u))
+        alloc_flags |= MB_ALLOC_DMA;            /* Inherit DMA capability from the current tail block */
+    err = mb_alloc(n, 0u, alloc_flags, &t);     /* Original chain stays untouched on failure */
+    if (err != MB_OK)
+        return err;
+
+    t->flags     &= (uint8_t)~MB_DF_HEAD;
+    t->tot_len    = 0u;
+    last->next    = t;
+    head->tot_len = (uint16_t)(head->tot_len + n);
+
+    if (out_tail != NULL)
+        *out_tail = mb_data(t);
     return MB_OK;
 }

@@ -17,9 +17,9 @@
  */
 
 /* 1. Expand static Payload backing buffers and out-of-band 4B ctrl[] tables */
-#define MB_X_STORAGE(name, blk_size, count, reserve, attr)                      \
-    static MB_MEM_ATTR_POOL_MEM uint8_t      s_mem_##name[(size_t)(count) * (size_t)(blk_size)]; \
-    static MB_MEM_ATTR_CTRL     mb_blk_hdr_t s_ctrl_##name[(count)];
+#define MB_X_STORAGE(name, blk_size, count, reserve, attr, mem_attr)            \
+    static mem_attr         uint8_t      s_mem_##name[(size_t)(count) * (size_t)(blk_size)]; \
+    static MB_MEM_ATTR_CTRL mb_blk_hdr_t s_ctrl_##name[(count)];
 MB_POOL_LIST(MB_X_STORAGE)
 #undef MB_X_STORAGE
 
@@ -27,14 +27,14 @@ MB_POOL_LIST(MB_X_STORAGE)
 static mb_pool_rt_t s_rts[MB_CFG_NPOOLS];
 
 static const uint16_t s_reserves[MB_CFG_NPOOLS] = {
-#define MB_X_RESV(name, blk_size, count, reserve, attr) (uint16_t)(reserve),
+#define MB_X_RESV(name, blk_size, count, reserve, attr, mem_attr) (uint16_t)(reserve),
     MB_POOL_LIST(MB_X_RESV)
 #undef MB_X_RESV
 };
 
 /* 3. Expand Flash-friendly read-only pool configuration table */
 static const mb_pool_cfg_t s_pools[MB_CFG_NPOOLS] = {
-#define MB_X_CFG(name, blk_size, count, reserve, attr) \
+#define MB_X_CFG(name, blk_size, count, reserve, attr, mem_attr) \
     { s_mem_##name, s_ctrl_##name, (uint16_t)(blk_size), (uint16_t)(count), (uint8_t)(attr), (uint8_t)MB_POOL_ID_##name },
     MB_POOL_LIST(MB_X_CFG)
 #undef MB_X_CFG

@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "mb_access.h"
 #include "mb_buf.h"
 #include "mb_chain.h"
 #include "mb_share.h"
@@ -353,6 +354,105 @@ static void test_trim_single_segment_only(void) {
     check_all_freed();
 }
 
+static void test_chain_append(void) {
+    mb_desc_t *head = NULL;
+    mb_desc_t *seg1 = NULL;
+    mb_desc_t *seg2 = NULL;
+    uint8_t *tail_ptr = NULL;
+    uint8_t out[18];
+    uint8_t sentinel = 0xEEu;
+    mb_desc_t *held[6];
+    int i;
+
+    printf(" [Step 4] test_chain_append\n");
+    CHECK(init_fixture() == MB_OK);
+
+    /* Error & no-op checks */
+    tail_ptr = &sentinel;
+    CHECK(mb_append(NULL, 4u, &tail_ptr) == MB_E_INVAL);
+    CHECK(tail_ptr == NULL);
+
+    CHECK(mb_alloc(8u, 0u, MB_ALLOC_NONE, &head) == MB_OK);
+    CHECK(head != NULL);
+    if (head == NULL)
+        return;
+    CHECK(mb_tailroom(head) == 24u); /* Plenty of tailroom, yet mb_append must link a new block */
+    memset(mb_data(head), 0x11, 8u);
+
+    tail_ptr = &sentinel;
+    CHECK(mb_append(head, 0u, &tail_ptr) == MB_OK);
+    CHECK(tail_ptr == NULL && mb_seg_count(head) == 1u && mb_tot_len(head) == 8u);
+
+    CHECK(mb_append(head, 65530u, &tail_ptr) == MB_E_OVERFLOW);
+    CHECK(mb_seg_count(head) == 1u && mb_tot_len(head) == 8u);
+
+    /* First append: must allocate a new block instead of consuming tailroom */
+    CHECK(mb_append(head, 4u, &tail_ptr) == MB_OK);
+    seg1 = mb_seg_next(head);
+    CHECK(seg1 != NULL && tail_ptr == mb_data(seg1));
+    CHECK(mb_seg_count(head) == 2u && mb_tot_len(head) == 12u);
+    CHECK((seg1->flags & MB_DF_HEAD) == 0u && seg1->tot_len == 0u && seg1->off == 0u && seg1->len == 4u);
+    if (tail_ptr != NULL) {
+        tail_ptr[0] = 0x70u; tail_ptr[1] = 0xB5u; tail_ptr[2] = 0x8Fu; tail_ptr[3] = 0x8Fu;
+    }
+    CHECK(mb_append(seg1, 4u, &tail_ptr) == MB_E_INVAL); /* Non-HEAD rejected */
+    CHECK(tail_ptr == NULL);
+
+    /* Second append on multi-segment chain */
+    CHECK(mb_append(head, 6u, &tail_ptr) == MB_OK);
+    seg2 = mb_seg_next(seg1);
+    CHECK(seg2 != NULL && tail_ptr == mb_data(seg2));
+    CHECK(mb_seg_count(head) == 3u && mb_tot_len(head) == 18u);
+    if (tail_ptr != NULL)
+        memset(tail_ptr, 0x22, 6u);
+
+    CHECK(mb_copy_out(head, 0u, sizeof(out), out) == sizeof(out));
+    CHECK(out[0] == 0x11 && out[7] == 0x11 && out[8] == 0x70u && out[11] == 0x8Fu && out[12] == 0x22 && out[17] == 0x22);
+    CHECK(mb_check(NULL) == MB_OK);
+
+    /* Exhaust remaining blocks -> OOM leaves original chain untouched */
+    memset(held, 0, sizeof(held));
+    for (i = 0; i < 6; i++)
+        (void)mb_alloc(32u, 0u, MB_ALLOC_FALLBACK_UP, &held[i]);
+    CHECK(mb_append(head, 4u, &tail_ptr) == MB_E_NOMEM);
+    CHECK(tail_ptr == NULL && mb_seg_count(head) == 3u && mb_tot_len(head) == 18u);
+    for (i = 0; i < 6; i++)
+        mb_free(held[i]);
+
+    mb_free(head);
+    check_all_freed();
+
+    /* DMA inheritance check with a small mixed-attribute pool fixture */
+    {
+        static uint8_t      d_p0_mem[2u * 32u];
+        static mb_blk_hdr_t d_p0_ctrl[2u];
+        static uint8_t      d_p1_mem[2u * 64u];
+        static mb_blk_hdr_t d_p1_ctrl[2u];
+        static mb_pool_rt_t d_rts[2u];
+        static mb_desc_t    d_descs[6u];
+        static const mb_pool_cfg_t d_pools[2u] = {
+            { d_p0_mem, d_p0_ctrl, 32u, 2u, MB_POOL_ATTR_NORMAL, 0u },
+            { d_p1_mem, d_p1_ctrl, 64u, 2u, MB_POOL_ATTR_DMA,    1u }
+        };
+        mb_init_cfg_t dcfg;
+        mb_desc_t *dpkt = NULL;
+        memset(&dcfg, 0, sizeof(dcfg));
+        dcfg.pools        = d_pools;
+        dcfg.pool_rts     = d_rts;
+        dcfg.npools       = 2u;
+        dcfg.desc_storage = d_descs;
+        dcfg.desc_count   = 6u;
+        CHECK(mb_init(&dcfg) == MB_OK);
+        CHECK(mb_alloc(8u, 0u, MB_ALLOC_DMA, &dpkt) == MB_OK);
+        CHECK(dpkt != NULL && (dpkt->blk->bflags & MB_BF_DMA) != 0u);
+        CHECK(mb_append(dpkt, 4u, &tail_ptr) == MB_OK);
+        CHECK(mb_seg_next(dpkt) != NULL && (mb_seg_next(dpkt)->blk->bflags & MB_BF_DMA) != 0u);
+        CHECK(mb_check(NULL) == MB_OK);
+        mb_free(dpkt);
+        CHECK(d_rts[0].free_cnt == 2u && d_rts[1].free_cnt == 2u);
+    }
+}
+
 int main(void) {
     printf("MiniBuf M2 Step 1 (mb_chain) Test Suite\n");
     printf("=== Running Step 4: mb_chain ===\n");
@@ -362,6 +462,7 @@ int main(void) {
     test_chain_split_boundary();
     test_chain_split_midblock();
     test_chain_prepend();
+    test_chain_append();
     test_trim_single_segment_only();
     printf("----------------------------------------\n");
     printf("Summary: %d passed, %d failed\n", g_pass, g_fail);

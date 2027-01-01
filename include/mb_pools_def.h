@@ -42,11 +42,29 @@
 #endif
 
 #ifndef MB_POOL_LIST
-/*       X(name,   blk_size, count, reserve, attr) */
-#define MB_POOL_LIST(X)                                  \
-    X(small,   64u,    32u,   2u,   MB_POOL_ATTR_NORMAL) \
-    X(mid,    256u,    16u,   2u,   MB_POOL_ATTR_DMA)    \
-    X(large, 1536u,     8u,   1u,   MB_POOL_ATTR_DMA)
+/*
+ * Per-pool memory placement (6th column: mem_attr):
+ *   MB_POOL_ATTR_DMA is ONLY a logical runtime capability tag; it does NOT move
+ *   a pool into a specific RAM region by itself. Physical placement is decided
+ *   by your linker script (.ld / .sct) plus the section attribute passed here.
+ *
+ *   - Single-SRAM MCUs: keep MB_MEM_ATTR_POOL_MEM on every row (default .bss).
+ *   - Multi-RAM MCUs (e.g. STM32F407 CCMRAM+SRAM, STM32H7 DTCM+D2 SRAM):
+ *     Wrap attributes in single-token helper macros (avoids commas inside
+ *     __attribute__((...)) splitting X-Macro arguments) and match your linker
+ *     script section names:
+ *
+ *       #define MB_SEC_CCMRAM  __attribute__((section(".ccmram"),  aligned(4)))
+ *       #define MB_SEC_DMA_RAM __attribute__((section(".dma_ram"), aligned(32)))
+ *       // X(small,   64u, 32u, 2u, MB_POOL_ATTR_NORMAL, MB_SEC_CCMRAM)
+ *       // X(mid,    256u, 16u, 2u, MB_POOL_ATTR_DMA,    MB_SEC_DMA_RAM)
+ *       // X(large, 1536u,  8u, 1u, MB_POOL_ATTR_DMA,    MB_SEC_DMA_RAM)
+ */
+/*       X(name,   blk_size, count, reserve, attr,                mem_attr) */
+#define MB_POOL_LIST(X)                                                            \
+    X(small,   64u,    32u,   2u,   MB_POOL_ATTR_NORMAL, MB_MEM_ATTR_POOL_MEM)     \
+    X(mid,    256u,    16u,   2u,   MB_POOL_ATTR_DMA,    MB_MEM_ATTR_POOL_MEM)     \
+    X(large, 1536u,     8u,   1u,   MB_POOL_ATTR_DMA,    MB_MEM_ATTR_POOL_MEM)
 #endif
 
 #endif /* MB_POOLS_DEF_H */

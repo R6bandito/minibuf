@@ -8,3 +8,4 @@ build/
 .vscode/
 .idea/
 CMakeUserPresets.json
+STM32F4/
