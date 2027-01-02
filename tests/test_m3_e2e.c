@@ -214,7 +214,7 @@ static void test_e2e_prepend_and_oom_recovery(void) {
     CHECK(mb_alloc(20u, 4u, MB_ALLOC_DMA, &pkt) == MB_OK);
     memset(mb_data(pkt), 0xAB, 20u);
     CHECK(mb_push(pkt, MB_HDR_ETH, &eth_p) == MB_E_NOROOM);
-    CHECK(mb_prepend(&pkt, MB_HDR_ETH, &eth_p) == MB_OK);
+    CHECK(mb_prepend(&pkt, MB_HDR_ETH, MB_ALLOC_NONE, &eth_p) == MB_OK);
     memset(eth_p, 0xEE, MB_HDR_ETH);
     CHECK((pkt->blk->bflags & MB_BF_DMA) != 0u);
     CHECK(mb_linearize(&pkt, 0u) == MB_OK);

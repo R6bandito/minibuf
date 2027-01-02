@@ -105,6 +105,23 @@ static void add_corrupt(void) {
     pthread_mutex_unlock(&g_stat_mtx);
 }
 
+static uint32_t        g_err_hook_cnt      = 0u;
+
+/* Verify on_error executes strictly outside critical section (calling mb_ref_count re-acquires mutex) */
+static void on_error_reenter_cb(mb_err_t code, const void *obj, const char *site) {
+    (void)code;
+    (void)obj;
+    (void)site;
+    (void)mb_ref_count(NULL);
+    /* Acquiring mb_alloc/mb_free inside on_error would deadlock if the non-recursive mutex were still held */
+    {
+        mb_desc_t *probe = NULL;
+        if (mb_alloc(8u, 0u, MB_ALLOC_NONE, &probe) == MB_OK)
+            mb_free(probe);
+    }
+    g_err_hook_cnt++;
+}
+
 static void add_ops(uint32_t n) {
     pthread_mutex_lock(&g_stat_mtx);
     g_worker_ops += n;
@@ -378,6 +395,7 @@ int main(void) {
     cfg.ext_storage   = g_exts;
     cfg.ext_count     = EXT_COUNT;
     cfg.svc_notify    = svc_notify_cb;
+    cfg.on_error      = on_error_reenter_cb;
     memset(g_ext_used, 0, sizeof(g_ext_used));
 
     CHECK(mb_init(&cfg) == MB_OK);
@@ -426,6 +444,27 @@ int main(void) {
     CHECK(c->ext_pool.free_cnt    == EXT_COUNT);
     CHECK(c->reclaim_head == NULL);
     CHECK((c->svc_flags & MB_SVC_RECLAIM_PENDING) == 0u);
+
+    /* Verify on_error runs strictly outside critical section on both entry and ref0 error paths */
+    {
+        mb_desc_t *bad = NULL;
+        mb_desc_t bogus;
+        memset(&bogus, 0, sizeof(bogus));
+        mb_free(&bogus); /* Entry-path invalid pointer -> on_error calls mb_alloc/mb_free safely */
+        CHECK(g_err_hook_cnt == 1u);
+
+        CHECK(mb_alloc(8u, 0u, MB_ALLOC_NONE, &bad) == MB_OK);
+        if (bad != NULL) {
+            mb_blk_hdr_t *blk = bad->blk;
+            blk->ref_or_next = 0u; /* Inject ref=0 fault to hit inner mb_free_ref0 branch */
+            mb_free(bad);          /* Must exit non-recursive mutex before invoking on_error */
+            CHECK(g_err_hook_cnt == 2u);
+            /* Restore leaked block directly so pool count returns to clean state */
+            CHECK(mb_pool_free_blk(&g_pools[blk->src_id], &g_rts[blk->src_id], blk) == MB_OK);
+        }
+        CHECK(c->pool_rts[0].free_cnt == P0_COUNT);
+        CHECK(c->desc_pool.free_cnt   == DESC_COUNT);
+    }
 
     printf("----------------------------------------\n");
     printf("Summary: %d passed, %d failed\n", g_pass, g_fail);

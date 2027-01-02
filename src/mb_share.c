@@ -1,5 +1,7 @@
 #include "mb_share.h"
 
+#include "mb_port.h"
+
 #include <string.h>
 
 /*
@@ -27,11 +29,21 @@
  */
 
 uint16_t mb_ref_count(const mb_desc_t *seg) {
+    mb_crit_state_t cs;
+    uint8_t bflags;
+    uint16_t ref;
+
     if (seg == NULL || seg->blk == NULL)
         return 0u;
-    if ((seg->blk->bflags & MB_BF_FREE) != 0u)
+
+    MB_CRIT_ENTER(cs);
+    bflags = seg->blk->bflags;
+    ref    = seg->blk->ref_or_next;
+    MB_CRIT_EXIT(cs);
+
+    if ((bflags & MB_BF_FREE) != 0u)
         return 0u;
-    return seg->blk->ref_or_next;
+    return ref;
 }
 
 mb_err_t mb_clone(const mb_desc_t *buf, uint8_t view_flags, mb_desc_t **out) {

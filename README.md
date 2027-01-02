@@ -11,7 +11,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/C-C99-blue.svg" alt="C99" />
   <img src="https://img.shields.io/badge/malloc-zero-success.svg" alt="Zero malloc" />
-  <img src="https://img.shields.io/badge/tests-50%2C628%20passed-brightgreen.svg" alt="Tests" />
+  <img src="https://img.shields.io/badge/tests-50%2C917%20passed-brightgreen.svg" alt="Tests" />
   <img src="https://img.shields.io/badge/warnings-0-brightgreen.svg" alt="Zero Warnings" />
 </p>
 
@@ -59,7 +59,7 @@ cmake --build build --target example_baremetal example_rtos_queue example_dma_rx
 | `mb_pool` | `include/mb_pool.h` · `src/mb_pool.c` | 带外固定块池引擎、LIFO 索引链、双水位、索引↔地址 O(1) 互转 |
 | `mb_desc` | `include/mb_desc.h` · `src/mb_desc.c` | 侵入式描述符池、指针范围/对齐校验、非连续状态魔数 |
 | `mb_buf` | `include/mb_buf.h` · `src/mb_buf.c` | 全局私有总控 `g_core`、`alloc / free / push / pull / put / trim / reserve`、无锁写检查、`mb_seg_dup_raw` |
-| `mb_chain` | `include/mb_chain.h` · `src/mb_chain.c` | 事务式 `mb_alloc_chain`、零拷贝 `mb_cat / mb_split`、继承 DMA 的 `mb_prepend` |
+| `mb_chain` | `include/mb_chain.h` · `src/mb_chain.c` | 事务式 `mb_alloc_chain`、零拷贝 `mb_cat / mb_split`、支持 `alloc_flags` 与 DMA 继承的 `mb_prepend / mb_append` |
 | `mb_share` | `include/mb_share.h` · `src/mb_share.c` | `mb_ref_count`、`mb_clone`、跨段 `mb_slice`、按需 COW `mb_make_writable` |
 | `mb_access` | `include/mb_access.h` · `src/mb_access.c` | 零拷贝 `mb_header_ptr`、`mb_copy_out / copy_in`、`mb_pullup`、`mb_linearize`、`mb_compact_small` |
 | `mb_ext` | `include/mb_ext.h` · `src/mb_ext.c` | 外部内存控制对象池、`mb_attach_ext`、任务上下文限额排空 `mb_service` |
@@ -87,10 +87,11 @@ cmake --build build --target example_baremetal example_rtos_queue example_dma_rx
 无需手写 30–40 行静态池数组。只需编辑 [include/mb_pools_def.h](include/mb_pools_def.h) 中的一张表：
 
 ```c
-#define MB_POOL_LIST(X)                                  \
-    X(small,   64u,    32u,   2u,   MB_POOL_ATTR_NORMAL) \
-    X(mid,    256u,    16u,   2u,   MB_POOL_ATTR_DMA)    \
-    X(large, 1536u,     8u,   1u,   MB_POOL_ATTR_DMA)
+/*       X(name,   blk_size, count, reserve, attr,                mem_attr) */
+#define MB_POOL_LIST(X)                                                            \
+    X(small,   64u,    32u,   2u,   MB_POOL_ATTR_NORMAL, MB_MEM_ATTR_POOL_MEM)     \
+    X(mid,    256u,    16u,   2u,   MB_POOL_ATTR_DMA,    MB_MEM_ATTR_POOL_MEM)     \
+    X(large, 1536u,     8u,   1u,   MB_POOL_ATTR_DMA,    MB_MEM_ATTR_POOL_MEM)
 ```
 
 > [!IMPORTANT]
@@ -106,7 +107,7 @@ MB_INIT_DEFAULT(); /* 等价于 mb_init_default(NULL, NULL) */
 
 - 自动生成 32 B 对齐的 Payload 缓冲、带外 4 B `ctrl[]`、`rt`、Flash `const` 配置表、描述符池与外部控制对象池，且自动保证 `src_id == index`；
 - 在 Cortex-M7 等带 D-Cache 的 MCU 上，推荐添加编译选项 **`-DMB_DMA_CACHE_LINE=32`**：`mb_init()` / `mb_check()` 会强制校验每个 `MB_POOL_ATTR_DMA` 池的 `base` 与 `blk_size` 均按 32 B 对齐，避免相邻 DMA 块共用 Cache 行；
-- 在 STM32H7 等多内存域 MCU 上，可覆写 `MB_MEM_ATTR_POOL_MEM` / `MB_MEM_ATTR_CTRL` 指定 `.dma_ram` / `.dtcm`；
+- 在 STM32F407 / H7 等多内存域 MCU 上，可直接修改 `MB_POOL_LIST(X)` 第 6 列 `mem_attr`（用单标识符宏包住 `__attribute__((section("..."), aligned(...)))`）按池分别指定 `.ccmram` / `.dma_ram` / `.dtcm`，并可覆写 `MB_MEM_ATTR_CTRL` 将带外控制表放进 CCMRAM / DTCM；
 - 需要多实例或完全自定义布局时，依然可以直接调用底层 `mb_init(&cfg)`。
 
 ---
@@ -148,6 +149,8 @@ minibuf/
 .\build.ps1 diag    # mb_diag 统计 / I1-I7 审计 / 故障注入 / 泄漏转储
 .\build.ps1 e2e     # 端到端零拷贝 RX/TX 集成演示
 .\build.ps1 easy    # X-Macro 一行启动默认实例演示
+.\build.ps1 dma     # DMA Cache 行对齐 + minibuf.h 总入口测试
+.\build.ps1 all     # 一键全跑 11 套测试 + 3 个独立示例
 ```
 
 ### CMake
@@ -166,17 +169,17 @@ cmake --build build
 | 阶段 | 测试套件 | 验证内容 | 结果 |
 |---|---|---|---|
 | Phase 1 | `test_m1` | `mb_pool` + `mb_desc` + `mb_buf` 基础与收发演示 | `199 / 199` |
-| Phase 2 | `test_m2_chain` | 多段事务分配、拼接、边界/块内拆分、`prepend`、`mb_trim` 单段限制 | `176 / 176` |
+| Phase 2 | `test_m2_chain` | 多段事务分配、拼接、边界/块内拆分、`prepend / append`（含 `FALLBACK_UP`）、多段 `mb_put`、`mb_trim` 单段限制 | `250 / 250` |
 | Phase 2 | `test_m2_share` | 引用计数、浅克隆/重传、跨段切片、[COW 提交与回滚](docs/cow-transaction.md) | `236 / 236` |
 | Phase 2 | `test_m2_access` | 零拷贝头指针、跨段读写、`pullup / linearize / compact` | `65 / 65` |
-| Phase 2 | `test_m2_diff` | 50,000 步平坦数组 Oracle 随机差分压测（峰值 30 段 / `ref=10`） | `50,007 / 50,007` |
+| Phase 2 | `test_m2_diff` | 50,000 步平坦数组 Oracle 随机差分压测（含多段 `mb_put`，峰值 38 段 / `ref=13`） | `50,007 / 50,007` |
 | Phase 3 | `test_m3_ext` | 外部内存控制池、`attach_ext`、模拟 ISR 延迟回收 | `33 / 33` |
-| Phase 3 | `test_m3_mt` | 6 POSIX 线程 + 模拟 ISR，检查多段分配与延迟回收 | `19 / 19` |
+| Phase 3 | `test_m3_mt` | 6 POSIX 线程 + 模拟 ISR，检查多段分配、延迟回收与锁外 `on_error` 回调 | `25 / 25` |
 | Phase 3 | `test_m3_diag` | `mb_stats`、`mb_check`（I1/I2/I4/I7 故障注入）、`mb_dump_leaks` | `25 / 25` |
 | MVP | `test_m3_e2e` | 端到端零拷贝 RX/TX（RAM+Flash 混链）与 OOM 恢复 | `54 / 54` |
 | Easy | `test_easy` | X-Macro 一行启动默认多级池实例（`mb_easy.c`） | `13 / 13` |
 | DMA | `test_dma_align` | DMA 池对齐与配置检查 | `10 / 10` |
-| **合计** | **11 套通过** | **宿主机回归** | **`50,837 / 50,837`** |
+| **合计** | **11 套通过** | **宿主机回归 + 3 个独立示例** | **`50,917 / 50,917`** |
 
 `mb_trim` 只缩短单段 HEAD 视图，允许共享或只读视图独立缩短。多段链会在检查长度前返回 `MB_E_INVAL`，保留所有段和原有长度。单段请求增大长度仍返回 `MB_E_RANGE`。
 

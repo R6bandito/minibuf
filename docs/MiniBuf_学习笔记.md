@@ -383,19 +383,19 @@
 | **Phase 1** | `mb_pool.c` (T02) — 带外固定块池 | ✅ 已完成 | `74 / 74` |
 | **Phase 1** | `mb_desc.c` (T04) — 侵入式描述符池 | ✅ 已完成 | `43 / 43` |
 | **Phase 1** | `mb_buf.c` (T03/T04) — 总控台与单段视图 API | ✅ 已完成 | `82 / 82` |
-| **Phase 2** | `mb_chain.c` (T05) — `alloc_chain / cat / split / prepend` | ✅ 已完成 | `106 / 106` |
-| **Phase 2** | `mb_share.c` (T06) — `ref_count / clone / slice / make_writable` | ✅ 已完成 | `97 / 97` |
+| **Phase 2** | `mb_chain.c` (T05) — `alloc_chain / cat / split / prepend / append` | ✅ 已完成 | `250 / 250` |
+| **Phase 2** | `mb_share.c` (T06) — `ref_count / clone / slice / make_writable`（事务式 COW） | ✅ 已完成 | `236 / 236` |
 | **Phase 2** | `mb_access.c` (T07) — `header_ptr / copy / pullup / linearize / compact` | ✅ 已完成（6/6） | `65 / 65` |
-| **Phase 2** | `test_m2_diff.c` — 平坦数组 Oracle 随机差分压测（50,000 步） | ✅ 已完成 | `50,007 / 50,007` |
+| **Phase 2** | `test_m2_diff.c` — 平坦数组 Oracle 随机差分压测（50,000 步，含多段 `mb_put`） | ✅ 已完成 | `50,007 / 50,007` |
 | **Phase 3** | `mb_ext.c` (T09) — 外部内存与 ISR 延迟回收 | ✅ 已完成（6/6） | `33 / 33` |
-| **Phase 3** | `test_m3_mt.c` (T08) — 6 线程 + 模拟 ISR 并发压测 | ✅ 已完成 | `17 / 17` |
+| **Phase 3** | `test_m3_mt.c` (T08) — 6 线程 + 模拟 ISR 并发压测 + 锁外 `on_error` 验重入 | ✅ 已完成 | `25 / 25` |
 | **Phase 3** | `mb_diag.c` (T10) — `stats / check / dump_leaks` | ✅ 已完成（3/3） | `25 / 25` |
 | **MVP** | `test_m3_e2e.c` (T12) — 端到端零拷贝 RX/TX 集成演示 | ✅ 已完成 | `54 / 54` |
-| **Easy** | `mb_easy.c` / `mb_pools_def.h` — X-Macro 一行启动 | ✅ 已完成 | `13 / 13` |
-| **MCU DX** | `minibuf.h` · `MB_DMA_CACHE_LINE` · `ports/host/mb_port.h` | ✅ 已完成 | `10 / 10` |
+| **Easy** | `mb_easy.c` / `mb_pools_def.h` — X-Macro 一行启动（6 列 `mem_attr`） | ✅ 已完成 | `13 / 13` |
+| **MCU DX** | `minibuf.h` · `MB_DMA_CACHE_LINE` · `ports/host/mb_port.h` · `mb_port_template.h` | ✅ 已完成 | `10 / 10` |
 | **Ports** | `ports/{host,baremetal,freertos,rtthread}/mb_port.h` 移植模板 | ✅ 已就绪 | — |
 
-> **🎉 MiniBuf 全部通关！11 套全绿累计：`50,626 passed, 0 failed` · `gcc -std=c99 -Wall -Wextra` 0 错误 0 警告 · 全仓代码标准英文注释**
+> **🎉 MiniBuf 全量通关！11 套测试 + 3 个示例全绿累计：`50,917 passed, 0 failed` · `gcc -std=c99 -Wall -Wextra` 0 错误 0 警告 · 全仓代码标准英文注释**
 
 ---
 
@@ -411,12 +411,13 @@
 .\build.ps1 access  # 只跑 Phase 2 Step 3 (mb_access，65/65)
 .\build.ps1 diff    # 只跑 Phase 2 压轴差分压测 + 输出 build/diff_trace.json
 .\build.ps1 ext     # 只跑 Phase 3 Step 1 (mb_ext，带模拟 ISR，33/33)
-.\build.ps1 mt      # 只跑 Phase 3 Step 2 (T08，6 线程 + 模拟 ISR，17/17)
+.\build.ps1 mt      # 只跑 Phase 3 Step 2 (T08，6 线程 + 模拟 ISR，25/25)
 .\build.ps1 diag    # 只跑 Phase 3 Step 3 (T10，mb_diag，25/25)
 .\build.ps1 e2e     # 只跑 MVP 端到端零拷贝 RX/TX 集成演示 (T12，54/54)
 .\build.ps1 easy    # 只跑 X-Macro 一行启动测试 (mb_easy，13/13)
 .\build.ps1 dma     # 只跑 DMA Cache 行对齐 + minibuf.h 测试 (MB_DMA_CACHE_LINE=32，10/10)
-.\build.ps1         # 全跑 Phase 1 + Phase 2（50,474/50,474）
+.\build.ps1 all     # 一键全跑 11 套测试 + 3 个独立示例（50,917/50,917）
+.\build.ps1         # 全跑 Phase 1 + Phase 2（50,757/50,757）
 ```
 
 ---
@@ -429,13 +430,28 @@
 - **DMA Cache 行对齐校验 `MB_DMA_CACHE_LINE`**：在 `include/mb_cfg.h` 新增编译期宏（默认 `0u`，Cortex-M7 等带 D-Cache 平台传 `-DMB_DMA_CACHE_LINE=32`）。`src/mb_pool.c` 做了 2 的幂静态断言，并在 `mb_pool_init()` 与 `mb_diag.c` 的 `mb_check()`（`invariant_id = 1u`, `"dma_pool_unaligned"`）中校验每个 `MB_POOL_ATTR_DMA` 池的 `base` 与 `blk_size` 均对齐，防止相邻 DMA 块共用同一条 Cache 行。
 - **修复 `mb_port.h` 同目录优先搜索陷阱**：将宿主桩移至 `ports/host/mb_port.h` 并删除原 `include/mb_port.h`，同步在 `CMakeLists.txt` 增加 `MB_PORT_DIR`（默认 `ports/host`）。切平台只需改 `-Iports/<平台> -Iinclude`，且真机漏配移植层会在编译期直接报错，不会静默编入空临界区。
 
-### 10.2 待按需评估：`MB_MEM_ATTR_POOL_MEM` 单一内存段宏的取舍
+### 10.2 已演进解决：`MB_POOL_LIST(X)` 第 6 列 `mem_attr` 按池分段
 
-目前 `include/mb_pools_def.h` 中所有池的 Payload 数组（无论 `MB_POOL_ATTR_NORMAL` 还是 `MB_POOL_ATTR_DMA`）共用同一个 `MB_MEM_ATTR_POOL_MEM` 宏。
+原 `include/mb_pools_def.h` 中所有池共用同一个 `MB_MEM_ATTR_POOL_MEM` 宏，导致在多内存域 MCU（STM32F407 CCMRAM + SRAM、STM32H7 DTCM + D2 SRAM）上使用 `mb_init_default()` 时无法按池分放物理内存段。
 
-- **是否有功能 Bug**：**没有**。只要把 `MB_MEM_ATTR_POOL_MEM` 放在 DMA 可访问的 SRAM（如 STM32F1/F4、或 H7 的 AXI SRAM）中，全部池均能正常运作。
-- **什么时候会变成限制**（典型如 STM32H7、i.MX RT 等多内存域 MCU）：
-  - 若误放到 `.dtcm` → **会出问题**：`MB_POOL_ATTR_DMA` 池也跟着进 DTCM，DMA 访问不到会直接失败；
-  - 若放到 MPU 配成 Non-Cacheable 的 `.dma_ram` → **能跑**，但纯 CPU 的 `NORMAL` 小池会占用宝贵的 Non-Cacheable DMA 区，且错失 DTCM 零等待速度。
-- **当前决策**：暂不拆分 `NORMAL` / `DMA` 两个宏，避免过早增加 `mb_pools_def.h` 的配置复杂度；真遇到 H7 上 DMA 区吃紧时，再按 `attr` 分流或直接走底层 `mb_init(&cfg)` 手动挂数组。
+- **已落地改造（Commit `67b6232`）**：为 `MB_POOL_LIST(X)` 增加第 6 列 `mem_attr`（默认保持 `MB_MEM_ATTR_POOL_MEM`，单 SRAM 芯片无感）；多 RAM 芯片只需用单标识符宏包住 `__attribute__((section("..."), aligned(...)))` 并匹配链接脚本段名（`.ld` / `.sct`），即可在 `mb_init_default()` 中直接实现不同池落入不同物理 RAM（已用 `arm-none-eabi-objdump -h` 验证 `.test_ccm` 与 `.test_dma` 独立分段与对齐）。
+- **核心认知**：`MB_POOL_ATTR_DMA` 是逻辑运行期能力标签（负责选档过滤、派生继承与 Cache 行对齐校验）；真正的物理地址永远由「链接脚本 + `section` 属性」决定。
 - **编译器对齐语法备忘**：GCC / Clang / Keil AC6 均支持 `__attribute__((aligned(32)))`；仅老版本 Keil AC5 或 IAR 需要额外适配 `__align(32)` / `#pragma data_alignment=32`。
+
+### 10.3 核心鲁棒性与 API 精修（多段 `mb_put` / 锁外 `on_error` / 同步读 `ref` / `alloc_flags`）
+
+在完成 Codex 并发与事务式 COW 合入及 STM32F401RCT6 真机 84 MHz 冒烟验证后，对核心层完成了五项精细打磨：
+
+1. **多段链 `mb_put()` + 单段 `mb_reserve()` 边界**（`include/mb_buf.h`、`src/mb_buf.c`）：
+   - `mb_put()` 沿 `next` 走到链尾 `last`，仅校验 `last` 的可写性与 `tailroom` 并同步更新 `last->len` 与 `buf->tot_len`（前段只读/共享、尾段可写的混链也可安全扩展）；并放开了 `test_m2_diff.c` 中的多段 `OP_PUT` 进入 50,000 步随机差分验证。
+   - `mb_reserve()` 补齐 `buf->next != NULL` 与 `MB_STATE_OWNED` 校验，严格限定为空单段视图。
+2. **`mb_report_err()` 与 `mb_free()` 锁外执行 `on_error`**（`src/mb_buf.c`）：
+   - `mb_report_err()` 在极短临界区内原子更新 `err_cnt / last_err` 并拷贝 `on_error`，出锁后再触发回调；
+   - `mb_free()` 内层 `mb_free_ref0 / mb_free_ext_ref0` 不再持锁调用 `on_error`，同样延迟到 `MB_CRIT_EXIT` 后执行（与 `ext_fn`、`svc_notify` 保持一致）。`test_m3_mt.c` 在非递归 `pthread_mutex_t` 下通过回调内反调 `mb_alloc/mb_free` 验证零死锁。
+3. **跨线程 `ref` 读取同步与防嵌套死锁**（`src/mb_buf.c`、`src/mb_share.c`、`src/mb_access.c`、`src/mb_diag.c`）：
+   - `mb_check_writable()` 与 `mb_ref_count()` 在短临界区内读取 `blk->bflags` 和 `blk->ref_or_next`，消除跨线程共享块读写竞争；
+   - `mb_access.c` 的 `all_segs_isWritable()` 改为复用 `mb_is_writable()`；
+   - `mb_diag.c` 的 `mb_check()` 已持外层临界区，改为内联检查标志位，避免在非递归锁下发生嵌套死锁。
+4. **`mb_prepend()` / `mb_append()` 统一增加 `uint8_t alloc_flags` 参数**（`include/mb_chain.h`、`src/mb_chain.c`）：
+   - 与 `mb_alloc()` / `mb_alloc_chain()` 风格统一，白名单透传 `MB_ALLOC_FALLBACK_UP | MB_ALLOC_PRIO_CRITICAL | MB_ALLOC_DMA`，并始终自动叠加继承自邻接块的 `MB_ALLOC_DMA`。调用方可自主决定小池耗尽时是严格拒配（`MB_ALLOC_NONE`）还是允许升档（`MB_ALLOC_FALLBACK_UP`）。
+5. **一键全量脚本 `.\build.ps1 all`**：一条命令连续跑完全部 11 套测试 + 3 个独立示例（`50,917 passed, 0 failed`）。

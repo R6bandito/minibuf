@@ -121,11 +121,7 @@ static bool all_segs_isWritable(const mb_desc_t *buf, uint16_t off, uint16_t len
         uint16_t avail = (uint16_t)(seg->len - skip);
         uint16_t take  = (rem < avail) ? rem : avail;
         if (take > 0u) {
-            if ((seg->blk == NULL) || ((seg->blk->bflags & MB_BF_DEV_OWNED) != 0u))
-                return false;
-            if (((seg->flags & MB_DF_VIEW_RO) != 0u) || ((seg->blk->bflags & MB_BF_RO) != 0u))
-                return false;
-            if ((seg->blk->ref_or_next != 1u) || (mb_data(seg) == NULL))
+            if (!mb_is_writable(seg) || (mb_data(seg) == NULL))
                 return false;
             rem = (uint16_t)(rem - take);
         }

@@ -106,6 +106,29 @@ if ($Step -in @("1", "2", "3")) {
     Write-Host "[RUN] Executing test_dma_align.exe"
     & $OutExe | Out-Host
     exit $LASTEXITCODE
+} elseif ($Step -eq "all") {
+    $allSteps = @("", "ext", "mt", "diag", "e2e", "easy", "dma")
+    foreach ($s in $allSteps) {
+        if ($s -eq "") { & $MyInvocation.MyCommand.Path } else { & $MyInvocation.MyCommand.Path $s }
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    $EasySrc = @($CoreSrc + (Join-Path $Root "src/mb_easy.c"))
+    foreach ($ex in @("baremetal", "dma_rx")) {
+        $OutExe = Join-Path $BuildDir "example_$ex.exe"
+        Write-Host "[BUILD] Compiling example_$ex..."
+        & gcc -std=c99 -Wall -Wextra -g @IncFlag @EasySrc (Join-Path $Root "examples/$ex.c") -o $OutExe
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        Write-Host "[RUN] Executing example_$ex.exe"
+        & $OutExe | Out-Host
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    $OutExe = Join-Path $BuildDir "example_rtos_queue.exe"
+    Write-Host "[BUILD] Compiling example_rtos_queue (with MB_HOST_PTHREAD)..."
+    & gcc -std=c99 -Wall -Wextra -g -DMB_HOST_PTHREAD -pthread @IncFlag @EasySrc (Join-Path $Root "examples/rtos_queue.c") -o $OutExe
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Write-Host "[RUN] Executing example_rtos_queue.exe"
+    & $OutExe | Out-Host
+    exit $LASTEXITCODE
 } else {
     $rc1 = Invoke-BuildAndRun "test_m1" "tests/test_m1.c"
     $rc2 = Invoke-BuildAndRun "test_m2_chain" "tests/test_m2_chain.c"

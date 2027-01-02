@@ -62,9 +62,14 @@ uint16_t  mb_tot_len(const mb_desc_t *buf);
 uint16_t  mb_headroom(const mb_desc_t *seg);
 uint16_t  mb_tailroom(const mb_desc_t *seg);
 
-/* View offset operations (single-segment semantics in Milestone 1; updates tot_len) */
+/* View offset operations */
 mb_err_t mb_push(mb_desc_t *buf, uint16_t n, uint8_t **out_data);
 mb_err_t mb_pull(mb_desc_t *buf, uint16_t n);
+/*
+ * Expand a HEAD buffer chain at the tail by n bytes in place (zero copy).
+ * Walks to the last segment, checks its writability and tailroom, then grows
+ * last->len and buf->tot_len. Earlier read-only/shared segments remain untouched.
+ */
 mb_err_t mb_put(mb_desc_t *buf, uint16_t n, uint8_t **out_tail);
 /*
  * Shrink a single-segment HEAD to new_len (0..len), even if shared or read-only.
@@ -72,6 +77,7 @@ mb_err_t mb_put(mb_desc_t *buf, uint16_t n, uint8_t **out_tail);
  * Growing a single segment returns MB_E_RANGE. Errors leave the view unchanged.
  */
 mb_err_t mb_trim(mb_desc_t *buf, uint16_t new_len);
+/* Advance headroom on an empty single-segment writable HEAD buffer (len == 0). */
 mb_err_t mb_reserve(mb_desc_t *buf, uint16_t n);
 
 /* Shared internal primitive: allocate a new descriptor sharing seg->blk (ref++ under crit section) */

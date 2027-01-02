@@ -544,19 +544,22 @@ static void run_one_op(uint32_t op_idx, uint8_t op) {
     case OP_PUT: {
         uint16_t n;
         uint8_t *tailp = NULL;
+        const mb_desc_t *last;
         bool expect_w;
         uint16_t avail;
         s = find_active_slot(-1);
-        /* M1 single-segment contract for mb_put */
-        if ((s < 0) || (g_slots[s].buf->next != NULL)) { g_op_reject[op]++; break; }
-        expect_w = mb_is_writable(g_slots[s].buf);
-        avail    = mb_tailroom(g_slots[s].buf);
+        if (s < 0) { g_op_reject[op]++; break; }
+        last = g_slots[s].buf;
+        while (last->next != NULL)
+            last = last->next;
+        expect_w = mb_is_writable(last);
+        avail    = mb_tailroom(last);
         n = (uint16_t)(1u + rng_range(24u));
         if ((uint32_t)g_slots[s].len + n > MAX_ORACLE) { g_op_reject[op]++; break; }
         err = mb_put(g_slots[s].buf, n, &tailp);
         if (!expect_w) {
             if (err == MB_OK)
-                fail_msg(op_idx, "mb_put unexpectedly succeeded on non-writable head");
+                fail_msg(op_idx, "mb_put unexpectedly succeeded on non-writable tail");
             g_op_reject[op]++;
         } else if (avail < n) {
             if (err != MB_E_NOROOM)
@@ -653,11 +656,12 @@ static void run_one_op(uint32_t op_idx, uint8_t op) {
     case OP_PREPEND: {
         uint16_t n;
         uint8_t *hdr = NULL;
+        uint8_t aflags = ((rng_next() & 1u) != 0u) ? MB_ALLOC_FALLBACK_UP : MB_ALLOC_NONE;
         s = find_active_slot(-1);
         if (s < 0) { g_op_reject[op]++; break; }
         n = (uint16_t)(1u + rng_range(40u));
         if ((uint32_t)g_slots[s].len + n > MAX_ORACLE) { g_op_reject[op]++; break; }
-        err = mb_prepend(&g_slots[s].buf, n, &hdr);
+        err = mb_prepend(&g_slots[s].buf, n, aflags, &hdr);
         if (err == MB_OK) {
             fill_rand_bytes(tmp, n);
             memcpy(hdr, tmp, n);

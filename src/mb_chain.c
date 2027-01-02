@@ -232,12 +232,12 @@ mb_err_t mb_split(mb_desc_t *head, uint16_t at, mb_desc_t **tail_out) {
 }
 
 /* Zero-copy fallback for failed mb_push(): prepend a new head block placed at off = cap - n */
-mb_err_t mb_prepend(mb_desc_t **pbuf, uint16_t n, uint8_t **out_hdr) {
+mb_err_t mb_prepend(mb_desc_t **pbuf, uint16_t n, uint8_t alloc_flags, uint8_t **out_hdr) {
     mb_desc_t *old;
     mb_desc_t *h = NULL;
     mb_err_t err;
     uint16_t cap;
-    uint8_t alloc_flags = MB_ALLOC_NONE;
+    uint8_t flags = (uint8_t)(alloc_flags & (MB_ALLOC_DMA | MB_ALLOC_PRIO_CRITICAL | MB_ALLOC_FALLBACK_UP));
 
     if (out_hdr != NULL)
         *out_hdr = NULL;
@@ -252,8 +252,8 @@ mb_err_t mb_prepend(mb_desc_t **pbuf, uint16_t n, uint8_t **out_hdr) {
         return MB_OK;
 
     if ((old->blk != NULL) && ((old->blk->bflags & MB_BF_DMA) != 0u))
-        alloc_flags |= MB_ALLOC_DMA;            /* Inherit DMA capability from the existing head block */
-    err = mb_alloc(n, 0u, alloc_flags, &h);     /* Original chain stays untouched on failure */
+        flags |= MB_ALLOC_DMA;                  /* Inherit DMA capability from the existing head block */
+    err = mb_alloc(n, 0u, flags, &h);           /* Original chain stays untouched on failure */
     if (err != MB_OK)
         return err;
 
@@ -272,11 +272,11 @@ mb_err_t mb_prepend(mb_desc_t **pbuf, uint16_t n, uint8_t **out_hdr) {
 }
 
 /* Always allocate a new block (off = 0) and link it after the chain tail */
-mb_err_t mb_append(mb_desc_t *head, uint16_t n, uint8_t **out_tail) {
+mb_err_t mb_append(mb_desc_t *head, uint16_t n, uint8_t alloc_flags, uint8_t **out_tail) {
     mb_desc_t *last;
     mb_desc_t *t = NULL;
     mb_err_t err;
-    uint8_t alloc_flags = MB_ALLOC_NONE;
+    uint8_t flags = (uint8_t)(alloc_flags & (MB_ALLOC_DMA | MB_ALLOC_PRIO_CRITICAL | MB_ALLOC_FALLBACK_UP));
 
     if (out_tail != NULL)
         *out_tail = NULL;
@@ -292,8 +292,8 @@ mb_err_t mb_append(mb_desc_t *head, uint16_t n, uint8_t **out_tail) {
         last = last->next;
 
     if ((last->blk != NULL) && ((last->blk->bflags & MB_BF_DMA) != 0u))
-        alloc_flags |= MB_ALLOC_DMA;            /* Inherit DMA capability from the current tail block */
-    err = mb_alloc(n, 0u, alloc_flags, &t);     /* Original chain stays untouched on failure */
+        flags |= MB_ALLOC_DMA;                  /* Inherit DMA capability from the current tail block */
+    err = mb_alloc(n, 0u, flags, &t);           /* Original chain stays untouched on failure */
     if (err != MB_OK)
         return err;
 

@@ -53,21 +53,24 @@ mb_err_t mb_split(mb_desc_t *head, uint16_t at, mb_desc_t **tail_out);
 
 /*
  * Zero-copy fallback when mb_push() fails (E_NOROOM / E_SHARED / E_RO):
- * - Allocates a new head segment for n bytes (inherits DMA attribute from *pbuf if set),
- *   placed at the end of the block (off = cap - n) so future pushes can proceed in place.
+ * - Allocates a new head segment for n bytes placed at off = cap - n so future pushes
+ *   can proceed in place.
+ * - Caller may pass MB_ALLOC_FALLBACK_UP / MB_ALLOC_PRIO_CRITICAL / MB_ALLOC_DMA in
+ *   alloc_flags; MB_ALLOC_DMA is always inherited automatically when *pbuf is DMA-backed.
  * - Links the new head ahead of *pbuf, clears old head's MB_DF_HEAD, and updates *pbuf.
  * - Optional *out_hdr returns the writable start pointer for the caller to fill header bytes.
  */
-mb_err_t mb_prepend(mb_desc_t **pbuf, uint16_t n, uint8_t **out_hdr);
+mb_err_t mb_prepend(mb_desc_t **pbuf, uint16_t n, uint8_t alloc_flags, uint8_t **out_hdr);
 
 /*
  * Zero-copy tail append: always allocates a new block and links it after the chain tail
  * (does NOT expand into the existing tail block's tailroom).
  * - Places data at off = 0 in the new block, clears its MB_DF_HEAD, and updates head->tot_len.
- * - Inherits MB_BF_DMA from the current tail block (or head when single-segment).
+ * - Caller may pass MB_ALLOC_FALLBACK_UP / MB_ALLOC_PRIO_CRITICAL / MB_ALLOC_DMA in
+ *   alloc_flags; MB_ALLOC_DMA is always inherited automatically from the current tail block.
  * - On error (NULL, non-HEAD, u16 overflow, OOM/NODESC), the original chain stays unchanged.
  * - Optional *out_tail returns the writable start pointer for the caller to fill tail bytes.
  */
-mb_err_t mb_append(mb_desc_t *head, uint16_t n, uint8_t **out_tail);
+mb_err_t mb_append(mb_desc_t *head, uint16_t n, uint8_t alloc_flags, uint8_t **out_tail);
 
 #endif /* MB_CHAIN_H */

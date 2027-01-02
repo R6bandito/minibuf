@@ -284,7 +284,7 @@ static void test_chain_prepend(void) {
         orig_payload = mb_data(pkt);
         fill_chain_seq(pkt, 0x50u);
 
-        CHECK(mb_prepend(&pkt, 14u, &hdr) == MB_OK);
+        CHECK(mb_prepend(&pkt, 14u, MB_ALLOC_NONE, &hdr) == MB_OK);
         if (pkt != old_head && hdr != NULL) {
             memset(hdr, 0xAA, 14u);
             CHECK((old_head->flags & MB_DF_HEAD) == 0u);
@@ -297,6 +297,20 @@ static void test_chain_prepend(void) {
             check_chain_invariants(pkt);
             CHECK(read_chain_all(pkt, flat, sizeof(flat)) == 30u);
             CHECK(check_seq(flat + 14u, 16u, 0x50u));
+        }
+
+        /* Exhaust remaining 32B pool blocks: MB_ALLOC_NONE fails, FALLBACK_UP escalates to 64B */
+        {
+            mb_desc_t *h0 = NULL, *h1 = NULL;
+            CHECK(mb_alloc(16u, 0u, MB_ALLOC_NONE, &h0) == MB_OK);
+            CHECK(mb_alloc(16u, 0u, MB_ALLOC_NONE, &h1) == MB_OK);
+            CHECK(g_rts[0].free_cnt == 0u);
+            CHECK(mb_prepend(&pkt, 8u, MB_ALLOC_NONE, &hdr) == MB_E_NOMEM);
+            CHECK(hdr == NULL && mb_seg_count(pkt) == 2u);
+            CHECK(mb_prepend(&pkt, 8u, MB_ALLOC_FALLBACK_UP, &hdr) == MB_OK);
+            CHECK(hdr != NULL && mb_seg_count(pkt) == 3u && pkt->blk->src_id == 1u);
+            mb_free(h0);
+            mb_free(h1);
         }
         mb_free(pkt);
     }
@@ -369,7 +383,7 @@ static void test_chain_append(void) {
 
     /* Error & no-op checks */
     tail_ptr = &sentinel;
-    CHECK(mb_append(NULL, 4u, &tail_ptr) == MB_E_INVAL);
+    CHECK(mb_append(NULL, 4u, MB_ALLOC_NONE, &tail_ptr) == MB_E_INVAL);
     CHECK(tail_ptr == NULL);
 
     CHECK(mb_alloc(8u, 0u, MB_ALLOC_NONE, &head) == MB_OK);
@@ -380,14 +394,14 @@ static void test_chain_append(void) {
     memset(mb_data(head), 0x11, 8u);
 
     tail_ptr = &sentinel;
-    CHECK(mb_append(head, 0u, &tail_ptr) == MB_OK);
+    CHECK(mb_append(head, 0u, MB_ALLOC_NONE, &tail_ptr) == MB_OK);
     CHECK(tail_ptr == NULL && mb_seg_count(head) == 1u && mb_tot_len(head) == 8u);
 
-    CHECK(mb_append(head, 65530u, &tail_ptr) == MB_E_OVERFLOW);
+    CHECK(mb_append(head, 65530u, MB_ALLOC_NONE, &tail_ptr) == MB_E_OVERFLOW);
     CHECK(mb_seg_count(head) == 1u && mb_tot_len(head) == 8u);
 
     /* First append: must allocate a new block instead of consuming tailroom */
-    CHECK(mb_append(head, 4u, &tail_ptr) == MB_OK);
+    CHECK(mb_append(head, 4u, MB_ALLOC_NONE, &tail_ptr) == MB_OK);
     seg1 = mb_seg_next(head);
     CHECK(seg1 != NULL && tail_ptr == mb_data(seg1));
     CHECK(mb_seg_count(head) == 2u && mb_tot_len(head) == 12u);
@@ -395,11 +409,11 @@ static void test_chain_append(void) {
     if (tail_ptr != NULL) {
         tail_ptr[0] = 0x70u; tail_ptr[1] = 0xB5u; tail_ptr[2] = 0x8Fu; tail_ptr[3] = 0x8Fu;
     }
-    CHECK(mb_append(seg1, 4u, &tail_ptr) == MB_E_INVAL); /* Non-HEAD rejected */
+    CHECK(mb_append(seg1, 4u, MB_ALLOC_NONE, &tail_ptr) == MB_E_INVAL); /* Non-HEAD rejected */
     CHECK(tail_ptr == NULL);
 
     /* Second append on multi-segment chain */
-    CHECK(mb_append(head, 6u, &tail_ptr) == MB_OK);
+    CHECK(mb_append(head, 6u, MB_ALLOC_NONE, &tail_ptr) == MB_OK);
     seg2 = mb_seg_next(seg1);
     CHECK(seg2 != NULL && tail_ptr == mb_data(seg2));
     CHECK(mb_seg_count(head) == 3u && mb_tot_len(head) == 18u);
@@ -410,12 +424,25 @@ static void test_chain_append(void) {
     CHECK(out[0] == 0x11 && out[7] == 0x11 && out[8] == 0x70u && out[11] == 0x8Fu && out[12] == 0x22 && out[17] == 0x22);
     CHECK(mb_check(NULL) == MB_OK);
 
+    /* Exhaust 32B pool: MB_ALLOC_NONE fails, MB_ALLOC_FALLBACK_UP escalates to 64B */
+    {
+        mb_desc_t *h0 = NULL;
+        CHECK(mb_alloc(8u, 0u, MB_ALLOC_NONE, &h0) == MB_OK);
+        CHECK(g_rts[0].free_cnt == 0u);
+        CHECK(mb_append(head, 4u, MB_ALLOC_NONE, &tail_ptr) == MB_E_NOMEM);
+        CHECK(tail_ptr == NULL && mb_seg_count(head) == 3u && mb_tot_len(head) == 18u);
+        CHECK(mb_append(head, 4u, MB_ALLOC_FALLBACK_UP, &tail_ptr) == MB_OK);
+        CHECK(tail_ptr != NULL && mb_seg_count(head) == 4u && mb_tot_len(head) == 22u);
+        CHECK(mb_seg_next(seg2) != NULL && mb_seg_next(seg2)->blk->src_id == 1u);
+        mb_free(h0);
+    }
+
     /* Exhaust remaining blocks -> OOM leaves original chain untouched */
     memset(held, 0, sizeof(held));
     for (i = 0; i < 6; i++)
         (void)mb_alloc(32u, 0u, MB_ALLOC_FALLBACK_UP, &held[i]);
-    CHECK(mb_append(head, 4u, &tail_ptr) == MB_E_NOMEM);
-    CHECK(tail_ptr == NULL && mb_seg_count(head) == 3u && mb_tot_len(head) == 18u);
+    CHECK(mb_append(head, 4u, MB_ALLOC_FALLBACK_UP, &tail_ptr) == MB_E_NOMEM);
+    CHECK(tail_ptr == NULL && mb_seg_count(head) == 4u && mb_tot_len(head) == 22u);
     for (i = 0; i < 6; i++)
         mb_free(held[i]);
 
@@ -445,12 +472,66 @@ static void test_chain_append(void) {
         CHECK(mb_init(&dcfg) == MB_OK);
         CHECK(mb_alloc(8u, 0u, MB_ALLOC_DMA, &dpkt) == MB_OK);
         CHECK(dpkt != NULL && (dpkt->blk->bflags & MB_BF_DMA) != 0u);
-        CHECK(mb_append(dpkt, 4u, &tail_ptr) == MB_OK);
+        CHECK(mb_append(dpkt, 4u, MB_ALLOC_NONE, &tail_ptr) == MB_OK);
         CHECK(mb_seg_next(dpkt) != NULL && (mb_seg_next(dpkt)->blk->bflags & MB_BF_DMA) != 0u);
         CHECK(mb_check(NULL) == MB_OK);
         mb_free(dpkt);
         CHECK(d_rts[0].free_cnt == 2u && d_rts[1].free_cnt == 2u);
     }
+}
+
+static void test_put_multichain_and_reserve(void) {
+    mb_desc_t *head = NULL;
+    mb_desc_t *tail = NULL;
+    mb_desc_t *ro_head = NULL;
+    mb_desc_t *shared_tail = NULL;
+    uint8_t *p = NULL;
+    uint8_t flat[32];
+
+    printf(" [Step 4] test_put_multichain_and_reserve\n");
+    CHECK(init_fixture() == MB_OK);
+
+    /* Multi-segment mb_put expands the LAST segment's tailroom even if head is read-only */
+    CHECK(mb_alloc(8u, 0u, MB_ALLOC_NONE, &head) == MB_OK);
+    CHECK(mb_alloc(6u, 2u, MB_ALLOC_NONE, &tail) == MB_OK);
+    fill_chain_seq(head, 0x10u);
+    fill_chain_seq(tail, 0x20u);
+    CHECK(mb_clone(head, MB_DF_VIEW_RO, &ro_head) == MB_OK);
+    CHECK(mb_cat(ro_head, tail) == MB_OK); /* ro_head (VIEW_RO, ref=2) -> tail (writable, tailroom=24) */
+    if (ro_head == NULL || tail == NULL)
+        return;
+
+    CHECK(mb_put(ro_head, 4u, &p) == MB_OK);
+    CHECK(p != NULL && ro_head->len == 8u && tail->len == 10u && ro_head->tot_len == 18u);
+    if (p != NULL) {
+        p[0] = 0xA1u; p[1] = 0xA2u; p[2] = 0xA3u; p[3] = 0xA4u;
+    }
+    CHECK(mb_copy_out(ro_head, 0u, 18u, flat) == 18u);
+    CHECK(check_seq(flat, 8u, 0x10u) && check_seq(flat + 8u, 6u, 0x20u));
+    CHECK(flat[14] == 0xA1u && flat[17] == 0xA4u);
+
+    /* Tailroom exhausted on last segment -> MB_E_NOROOM */
+    CHECK(mb_put(ro_head, 21u, &p) == MB_E_NOROOM);
+    CHECK(p == NULL && tail->len == 10u && ro_head->tot_len == 18u);
+
+    /* Shared last segment -> MB_E_SHARED */
+    CHECK(mb_slice(ro_head, 10u, 4u, 0u, &shared_tail) == MB_OK);
+    CHECK(mb_put(ro_head, 1u, &p) == MB_E_SHARED);
+    CHECK(p == NULL && tail->len == 10u && ro_head->tot_len == 18u);
+    CHECK(mb_check(NULL) == MB_OK);
+
+    mb_free(shared_tail);
+    mb_free(ro_head);
+    mb_free(head);
+    check_all_freed();
+
+    /* mb_reserve rejects multi-segment empty chains */
+    CHECK(mb_alloc(0u, 0u, MB_ALLOC_NONE, &head) == MB_OK);
+    CHECK(mb_alloc(0u, 0u, MB_ALLOC_NONE, &tail) == MB_OK);
+    CHECK(mb_cat(head, tail) == MB_OK);
+    CHECK(mb_reserve(head, 4u) == MB_E_INVAL);
+    mb_free(head);
+    check_all_freed();
 }
 
 int main(void) {
@@ -463,6 +544,7 @@ int main(void) {
     test_chain_split_midblock();
     test_chain_prepend();
     test_chain_append();
+    test_put_multichain_and_reserve();
     test_trim_single_segment_only();
     printf("----------------------------------------\n");
     printf("Summary: %d passed, %d failed\n", g_pass, g_fail);

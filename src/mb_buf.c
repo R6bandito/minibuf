@@ -32,12 +32,19 @@
 
 static mb_core_t g_core;
 
-/* Report an error, update diagnostics, and invoke the registered error hook */
+/* Report an error, update diagnostics under crit section, and invoke error hook outside lock */
 static void mb_report_err(mb_err_t code, const void *obj, const char *site) {
+    mb_crit_state_t cs;
+    mb_error_hook_t hook;
+
+    MB_CRIT_ENTER(cs);
     g_core.err_cnt++;
     g_core.last_err = code;
-    if (g_core.on_error != NULL) 
-        g_core.on_error(code, obj, site);
+    hook = g_core.on_error;
+    MB_CRIT_EXIT(cs);
+
+    if (hook != NULL)
+        hook(code, obj, site);
 }
 
 /* Initialize global MiniBuf core state and all static pools */
@@ -116,19 +123,31 @@ uint16_t mb_blk_cap(const mb_blk_hdr_t *blk) {
 
 /* Internal write permission check shared by mb_is_writable / mb_push / mb_put / mb_reserve */
 static mb_err_t mb_check_writable(const mb_desc_t *seg) {
-    if ((seg == NULL) || (seg->blk == NULL)) 
+    mb_crit_state_t cs;
+    uint8_t bflags;
+    uint16_t ref;
+
+    if ((seg == NULL) || (seg->blk == NULL))
         return MB_E_INVAL;
-    if ((seg->blk->bflags & MB_BF_DEV_OWNED) != 0u) 
-        return MB_E_BUSY;
-    if (((seg->flags & MB_DF_VIEW_RO) != 0u) || ((seg->blk->bflags & MB_BF_RO) != 0u)) 
+    if ((seg->flags & MB_DF_VIEW_RO) != 0u)
         return MB_E_RO;
-    if (seg->blk->ref_or_next != 1u) 
+
+    /* Synchronize shared block header snapshot with concurrent mb_free / mb_seg_dup_raw */
+    MB_CRIT_ENTER(cs);
+    bflags = seg->blk->bflags;
+    ref    = seg->blk->ref_or_next;
+    MB_CRIT_EXIT(cs);
+
+    if ((bflags & MB_BF_DEV_OWNED) != 0u)
+        return MB_E_BUSY;
+    if ((bflags & MB_BF_RO) != 0u)
+        return MB_E_RO;
+    if (((bflags & MB_BF_FREE) != 0u) || (ref != 1u))
         return MB_E_SHARED;
     return MB_OK;
 }
 
 bool mb_is_writable(const mb_desc_t *seg) {
-    /* Lock-free invariant: !(VIEW_RO) && ref==1 && !(RO | DEV_OWNED) */
     return (mb_check_writable(seg) == MB_OK);
 }
 
@@ -215,6 +234,10 @@ void mb_free(mb_desc_t *head) {
         void *ext_arg = NULL;
         mb_svc_notify_t notify = NULL;
         uint32_t notify_flags = 0u;
+        mb_error_hook_t err_hook = NULL;
+        mb_err_t err_code = MB_OK;
+        const void *err_obj = NULL;
+        const char *err_site = NULL;
         mb_crit_state_t cs;
 
         MB_CRIT_ENTER(cs);
@@ -224,7 +247,12 @@ void mb_free(mb_desc_t *head) {
                 if (blk->ref_or_next == 0u)
                     (void)mb_pool_free_blk(&g_core.pools[blk->src_id], &g_core.pool_rts[blk->src_id], blk);
             } else {
-                mb_report_err(MB_E_STATE, blk, "mb_free_ref0");
+                g_core.err_cnt++;
+                g_core.last_err = MB_E_STATE;
+                err_hook = g_core.on_error;
+                err_code = MB_E_STATE;
+                err_obj  = blk;
+                err_site = "mb_free_ref0";
             }
         } else if ((blk != NULL) && (blk->src_id == MB_SRC_EXT)) {
             mb_ext_t *ext = (mb_ext_t *)blk;
@@ -248,13 +276,20 @@ void mb_free(mb_desc_t *head) {
                     }
                 }
             } else {
-                mb_report_err(MB_E_STATE, blk, "mb_free_ext_ref0");
+                g_core.err_cnt++;
+                g_core.last_err = MB_E_STATE;
+                err_hook = g_core.on_error;
+                err_code = MB_E_STATE;
+                err_obj  = blk;
+                err_site = "mb_free_ext_ref0";
             }
         }
         (void)mb_desc_pool_push(&g_core.desc_pool, seg);    /* Return descriptor to free list */
         MB_CRIT_EXIT(cs);
 
-        /* Run external release callback and service wakeup strictly outside critical section */
+        /* Run error hook, external release callback, and service wakeup strictly outside critical section */
+        if ((err_hook != NULL) && (err_code != MB_OK))
+            err_hook(err_code, err_obj, err_site);
         if (ext_fn != NULL)
             ext_fn(ext_base, ext_cap, ext_arg);
         if (notify != NULL)
@@ -339,26 +374,33 @@ mb_err_t mb_pull(mb_desc_t *buf, uint16_t n) {
     return MB_OK;
 }
 
-/* Expand view at the tail (single-segment in Milestone 1; requires writable) */
+/* Expand view at the tail of a single- or multi-segment chain (requires writable tail segment) */
 mb_err_t mb_put(mb_desc_t *buf, uint16_t n, uint8_t **out_tail) {
+    mb_desc_t *last;
     mb_err_t err;
     uint8_t *old_end;
-    if (out_tail != NULL) 
+
+    if (out_tail != NULL)
         *out_tail = NULL;
-    if ((buf == NULL) || ((buf->flags & MB_DF_HEAD) == 0u)) 
+    if ((buf == NULL) || ((buf->flags & MB_DF_HEAD) == 0u) || (buf->state != MB_STATE_OWNED))
         return MB_E_INVAL;
-    err = mb_check_writable(buf);
-    if (err != MB_OK) 
+
+    last = buf;
+    while (last->next != NULL)
+        last = last->next;
+
+    err = mb_check_writable(last);
+    if (err != MB_OK)
         return err;
-    if (mb_tailroom(buf) < n) 
+    if (mb_tailroom(last) < n)
         return MB_E_NOROOM;
-    if (((uint32_t)buf->tot_len + (uint32_t)n) > 0xFFFFu) 
+    if (((uint32_t)buf->tot_len + (uint32_t)n) > 0xFFFFu)
         return MB_E_OVERFLOW;
 
-    old_end      = mb_data(buf) + buf->len; /* Capture tail start before incrementing len */
-    buf->len     = (uint16_t)(buf->len + n);
+    old_end      = mb_data(last) + last->len; /* Capture tail start before incrementing len */
+    last->len    = (uint16_t)(last->len + n);
     buf->tot_len = (uint16_t)(buf->tot_len + n);
-    if (out_tail != NULL) 
+    if (out_tail != NULL)
         *out_tail = old_end;
     return MB_OK;
 }
@@ -375,11 +417,11 @@ mb_err_t mb_trim(mb_desc_t *buf, uint16_t new_len) {
     return MB_OK;
 }
 
-/* Advance headroom reservation on an empty writable buffer (len == 0) */
+/* Advance headroom reservation on an empty single-segment writable buffer (len == 0) */
 mb_err_t mb_reserve(mb_desc_t *buf, uint16_t n) {
     mb_err_t err;
     uint16_t cap;
-    if ((buf == NULL) || ((buf->flags & MB_DF_HEAD) == 0u)) 
+    if ((buf == NULL) || ((buf->flags & MB_DF_HEAD) == 0u) || (buf->state != MB_STATE_OWNED) || (buf->next != NULL))
         return MB_E_INVAL;
     if (buf->len != 0u) 
         return MB_E_STATE;

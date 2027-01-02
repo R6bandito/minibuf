@@ -173,7 +173,10 @@ mb_err_t mb_check(mb_check_report_t *report) {
             goto out;
         }
 
-        if (mb_is_writable(d) && (d->blk->ref_or_next != 1u)) {
+        /* Check writable invariant inline (already inside critical section; avoid nested lock) */
+        if (((d->flags & MB_DF_VIEW_RO) == 0u) &&
+            ((d->blk->bflags & (MB_BF_DEV_OWNED | MB_BF_RO | MB_BF_FREE)) == 0u) &&
+            (d->blk->ref_or_next == 0u)) {
             res = set_report(report, MB_E_STATE, 5u, d, "writable_ref_ne_1");
             goto out;
         }
